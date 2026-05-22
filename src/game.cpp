@@ -10,6 +10,7 @@
 -------------------------------------------------------------------------------*/
 
 #include "main.hpp"
+#include "botapi/botapi.hpp"
 #include "draw.hpp"
 #include "game.hpp"
 #include "stat.hpp"
@@ -7397,6 +7398,7 @@ int main(int argc, char** argv)
 		// main loop
 
 		printlog("running main loop.\n");
+		BotAPI::get().start(); // open TCP listen socket on port 27015
 		while (mainloop)
 		{
 			Frame::numFindFrameCalls = 0;
@@ -7424,6 +7426,7 @@ int main(int argc, char** argv)
 #endif
 
 			doConsoleCommands();
+			BotAPI::get().tick(); // process BotAPI commands, update botapi_input
 
 			// game logic
 			if ( !intro )

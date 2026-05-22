@@ -12,6 +12,7 @@
 #include "main.hpp"
 #include "game.hpp"
 #include "stat.hpp"
+#include "botapi/botapi.hpp"
 #include "messages.hpp"
 #include "entity.hpp"
 #include "interface/interface.hpp"
@@ -211,23 +212,37 @@ void Player::Ghost_t::handleGhostMovement(const bool useRefreshRateDelta)
 		{
 			double backpedalMultiplier = 0.25;
 
-			if ( !inputs.hasController(player.playernum) )
+			// BotAPI overrides real input when player 0 is bot-controlled.
+			if ( player.playernum == 0 && botapi_active )
 			{
-				x_force = (input.binary("Move Right") - input.binary("Move Left"));
-				y_force = input.binary("Move Forward") - (double)input.binary("Move Backward") * backpedalMultiplier;
-			}
-
-			if ( inputs.hasController(player.playernum) /*&& !input.binary("Move Left") && !input.binary("Move Right")*/ )
-			{
-				x_force = inputs.getController(player.playernum)->getLeftXPercentForPlayerMovement(player.playernum);
-			}
-
-			if ( inputs.hasController(player.playernum) /*&& !input.binary("Move Forward") && !input.binary("Move Backward")*/ )
-			{
-				y_force = inputs.getController(player.playernum)->getLeftYPercentForPlayerMovement(player.playernum);
-				if ( y_force < 0 )
+				x_force = botapi_input.strafe;
+				y_force = botapi_input.move_forward;
+				// Apply absolute yaw if requested.
+				if ( botapi_input.turn_to_yaw > -998.f )
 				{
-					y_force *= backpedalMultiplier;    //Move backwards more slowly.
+					my->yaw = botapi_input.turn_to_yaw;
+				}
+			}
+			else
+			{
+				if ( !inputs.hasController(player.playernum) )
+				{
+					x_force = (input.binary("Move Right") - input.binary("Move Left"));
+					y_force = input.binary("Move Forward") - (double)input.binary("Move Backward") * backpedalMultiplier;
+				}
+
+				if ( inputs.hasController(player.playernum) /*&& !input.binary("Move Left") && !input.binary("Move Right")*/ )
+				{
+					x_force = inputs.getController(player.playernum)->getLeftXPercentForPlayerMovement(player.playernum);
+				}
+
+				if ( inputs.hasController(player.playernum) /*&& !input.binary("Move Forward") && !input.binary("Move Backward")*/ )
+				{
+					y_force = inputs.getController(player.playernum)->getLeftYPercentForPlayerMovement(player.playernum);
+					if ( y_force < 0 )
+					{
+						y_force *= backpedalMultiplier;    //Move backwards more slowly.
+					}
 				}
 			}
 		}
