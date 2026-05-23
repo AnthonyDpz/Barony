@@ -36,6 +36,9 @@
 #include <queue>
 #include <mutex>
 #include <atomic>
+#include <vector>
+#include <utility>
+#include <SDL2/SDL.h>
 
 #ifndef _WIN32
 #  include <sys/socket.h>
@@ -113,20 +116,28 @@ private:
     std::string cmdUse();
     std::string cmdWait();
     std::string cmdDescend();
+    // Menu navigation (works in any game state, including intro)
+    std::string cmdMenuKey(const std::string& key, int ticks);
+    std::string cmdMenuClick(const std::string& button_name);
+    std::string cmdListButtons();
 
     // ── Helpers ───────────────────────────────────────────────────────────────
     static std::string ok(int id, const std::string& data_json);
     static std::string err(int id, const std::string& message);
     bool inGame() const;
+    static SDL_Keycode nameToKeycode(const std::string& name);
 
     // ── State ─────────────────────────────────────────────────────────────────
     int listen_fd_  = -1;
     int client_fd_  = -1;
 
-    std::string recv_buf_;   // partial line buffer from client
+    std::string recv_buf_;
 
-    // Pending ticks of forced movement remaining
-    int  move_ticks_    = 0;
-    float move_forward_ = 0.f;
-    float move_strafe_  = 0.f;
+    // Pending ticks of forced movement
+    int   move_ticks_    = 0;
+    float move_forward_  = 0.f;
+    float move_strafe_   = 0.f;
+
+    // Pending key injections: (SDL_Keycode, ticks_remaining)
+    std::vector<std::pair<SDL_Keycode, int>> key_queue_;
 };

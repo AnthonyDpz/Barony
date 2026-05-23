@@ -12,6 +12,9 @@
 #include "../items.hpp"
 #include "../monster.hpp"
 #include "../input.hpp"
+#include "../ui/Frame.hpp"
+#include "../ui/Button.hpp"
+#include "../ui/MainMenu.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -113,7 +116,6 @@ void BotAPI::tick() {
     }
 
     // 4. Inject one-shot actions via Input static state (processed this frame).
-    //    These are cleared by the game's consumeBinaryToggle after use.
     if (botapi_active) {
         if (botapi_input.use) {
             Input::mouseButtons[3] = true;  // Mouse3 = default "Use" binding
@@ -122,6 +124,20 @@ void BotAPI::tick() {
             Input::mouseButtons[1] = true;  // Mouse1 = default "Attack" binding
         }
     }
+
+    // 5. Process menu key queue (works in any game state, including intro).
+    for (auto& kv : key_queue_) {
+        if (kv.second > 0) {
+            Input::keys[kv.first] = true;
+            --kv.second;
+        } else {
+            Input::keys[kv.first] = false;
+        }
+    }
+    key_queue_.erase(
+        std::remove_if(key_queue_.begin(), key_queue_.end(),
+            [](const std::pair<SDL_Keycode,int>& kv){ return kv.second <= 0; }),
+        key_queue_.end());
 }
 
 // ─── Socket helpers ───────────────────────────────────────────────────────────
@@ -247,6 +263,18 @@ void BotAPI::processCommandLine(const std::string& line) {
     else if (cmd == "use")     response = cmdUse();
     else if (cmd == "wait")    response = cmdWait();
     else if (cmd == "descend") response = cmdDescend();
+    else if (cmd == "menuKey") {
+        std::string key = jsonStr(line, "key");
+        int ticks = jsonInt(line, "ticks", 3);
+        response = cmdMenuKey(key, ticks);
+    }
+    else if (cmd == "menuClick") {
+        std::string button = jsonStr(line, "button");
+        response = cmdMenuClick(button);
+    }
+    else if (cmd == "listButtons") {
+        response = cmdListButtons();
+    }
     else {
         response = err(id, "unknown command: " + cmd);
     }
@@ -485,4 +513,103 @@ std::string BotAPI::cmdDescend() {
     if (!inGame()) return err(0, "not in game");
     botapi_input.descend = true;
     return ok(0, "{\"queued\":true}");
+}
+
+// ─── Menu navigation ──────────────────────────────────────────────────────────
+
+SDL_Keycode BotAPI::nameToKeycode(const std::string& name) {
+    if (name == "space")  return SDLK_SPACE;
+    if (name == "return" || name == "enter") return SDLK_RETURN;
+    if (name == "escape" || name == "esc")   return SDLK_ESCAPE;
+    if (name == "up")    return SDLK_UP;
+    if (name == "down")  return SDLK_DOWN;
+    if (name == "left")  return SDLK_LEFT;
+    if (name == "right") return SDLK_RIGHT;
+    if (name == "tab")   return SDLK_TAB;
+    if (name.size() == 1) return SDL_GetKeyFromName(name.c_str());
+    return SDLK_UNKNOWN;
+}
+
+std::string BotAPI::cmdMenuKey(const std::string& key_name, int ticks) {
+    SDL_Keycode kc = nameToKeycode(key_name);
+    if (kc == SDLK_UNKNOWN)
+        return err(0, "unknown key: " + key_name);
+    ticks = std::max(1, std::min(ticks, 30));
+    key_queue_.emplace_back(kc, ticks);
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"key\":\"%s\",\"ticks\":%d}", key_name.c_str(), ticks);
+    return ok(0, buf);
+}
+
+std::string BotAPI::cmdListButtons() {
+    // Walk the entire UI tree and collect all visible (non-toBeDeleted) button names.
+    std::string result = "[";
+    bool first = true;
+
+    std::function<void(Frame*, const std::string&)> walk = [&](Frame* f, const std::string& path) {
+        if (!f) return;
+        std::string here = path + "/" + f->getName();
+        // findButton skips toBeDeleted buttons; iterate manually to see alive ones.
+        for (auto* b : f->getButtons()) {
+            if (b->isToBeDeleted()) continue;
+            if (!first) result += ",";
+            first = false;
+            // escape button name
+            std::string safe = b->getName();
+            result += "{\"path\":\"" + here + "\",\"btn\":\"" + safe + "\"}";
+        }
+        for (auto* child : f->getFrames()) {
+            walk(child, here);
+        }
+    };
+
+    if (gui) walk(gui, "");
+    if (MainMenu::main_menu_frame && MainMenu::main_menu_frame != gui)
+        walk(MainMenu::main_menu_frame, "[mmf]");
+
+    result += "]";
+    return ok(0, result.c_str());
+}
+
+std::string BotAPI::cmdMenuClick(const std::string& button_name) {
+    // Walk the global UI tree to find and activate the named button.
+    if (!gui) return err(0, "gui not ready");
+
+    // Search recursively for the button within a frame subtree.
+    // Includes toBeDeleted frames in recursion (via getFrames) but
+    // findButton() itself skips toBeDeleted buttons.
+    std::function<Button*(Frame*)> findBtn = [&](Frame* f) -> Button* {
+        if (!f) return nullptr;
+        if (auto* b = f->findButton(button_name.c_str())) return b;
+        for (auto* child : f->getFrames()) {
+            if (auto* b = findBtn(child)) return b;
+        }
+        return nullptr;
+    };
+
+    // Strategy 1: search within the currently selected widget's search root.
+    // This avoids matching identically-named buttons higher in the tree
+    // (e.g. the main menu "back_button" when we are in the lobby sub-menu).
+    Button* btn = nullptr;
+    if (Widget* sel = gui->findSelectedWidget(0)) {
+        if (Frame* root = sel->findSearchRoot()) {
+            btn = findBtn(root);
+        }
+    }
+
+    // Strategy 2: global search from gui root.
+    if (!btn) btn = findBtn(gui);
+
+    // Strategy 3: try main_menu_frame directly (in case it's outside gui).
+    if (!btn && MainMenu::main_menu_frame && MainMenu::main_menu_frame != gui)
+        btn = findBtn(MainMenu::main_menu_frame);
+
+    if (!btn) return err(0, "button not found: " + button_name);
+
+    btn->select();
+    btn->activate();
+
+    char buf[256];
+    snprintf(buf, sizeof(buf), "{\"button\":\"%s\",\"clicked\":true}", button_name.c_str());
+    return ok(0, buf);
 }
