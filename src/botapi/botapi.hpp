@@ -120,6 +120,7 @@ private:
     std::string cmdMenuKey(const std::string& key, int ticks);
     std::string cmdMenuClick(const std::string& button_name);
     std::string cmdListButtons();
+    std::string cmdUseItemOfType(int type_id);
 
     // ── Helpers ───────────────────────────────────────────────────────────────
     static std::string ok(int id, const std::string& data_json);

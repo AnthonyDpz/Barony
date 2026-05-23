@@ -275,6 +275,10 @@ void BotAPI::processCommandLine(const std::string& line) {
     else if (cmd == "listButtons") {
         response = cmdListButtons();
     }
+    else if (cmd == "useItemOfType") {
+        int type_id = jsonInt(line, "type", -1);
+        response = cmdUseItemOfType(type_id);
+    }
     else {
         response = err(id, "unknown command: " + cmd);
     }
@@ -443,12 +447,26 @@ std::string BotAPI::cmdGetInventory() {
         Item* item = static_cast<Item*>(node->element);
         if (!item) continue;
 
-        char entry[256];
+        // Get human-readable name from Barony's localisation system.
+        const char* raw_name = item->getName();
+        // Escape double quotes in name (rare but safe).
+        std::string name;
+        if (raw_name) {
+            for (const char* p = raw_name; *p; ++p) {
+                if (*p == '"') name += "\\\"";
+                else           name += *p;
+            }
+        }
+
+        char entry[512];
         snprintf(entry, sizeof(entry),
-            "{\"type\":%d,\"count\":%d,\"identified\":%s}",
+            "{\"type\":%d,\"count\":%d,\"identified\":%s,\"name\":\"%s\",\"status\":%d,\"beatitude\":%d}",
             (int)item->type,
             (int)item->count,
-            item->identified ? "true" : "false");
+            item->identified ? "true" : "false",
+            name.c_str(),
+            (int)item->status,
+            (int)item->beatitude);
 
         if (!first) arr += ',';
         arr += entry;
@@ -456,6 +474,25 @@ std::string BotAPI::cmdGetInventory() {
     }
     arr += ']';
     return ok(0, arr);
+}
+
+std::string BotAPI::cmdUseItemOfType(int type_id) {
+    if (!inGame()) return err(0, "not in game");
+    if (!stats[0]) return err(0, "no player stats");
+
+    for (node_t* node = stats[0]->inventory.first; node != nullptr; node = node->next) {
+        Item* item = static_cast<Item*>(node->element);
+        if (!item) continue;
+        if ((int)item->type != type_id) continue;
+
+        const char* name = item->getName();
+        useItem(item, 0);   // consume & apply effects
+        char buf[256];
+        snprintf(buf, sizeof(buf), "{\"type\":%d,\"name\":\"%s\",\"used\":true}",
+                 type_id, name ? name : "");
+        return ok(0, buf);
+    }
+    return err(0, "item type not in inventory");
 }
 
 // ── Action commands ────────────────────────────────────────────────────────────
