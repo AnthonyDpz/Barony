@@ -26,6 +26,7 @@
 #include "../colors.hpp"
 #include "../book.hpp"
 #include "../scrolls.hpp"
+#include "../companions/AIPartyManager.hpp"
 
 #include <cassert>
 #include <functional>
@@ -17368,6 +17369,191 @@ failed:
 		confirm->setCallback([](Button& button){soundActivate(); back_fn(button.getOwner());});*/
 	}
 
+	static bool shouldShowAIPartyPanel(const int index)
+	{
+		return multiplayer == SINGLE && index == 0 && !loadingsavegame;
+	}
+
+	static int nextAIPartyClass(const int currentClass)
+	{
+		int nextClass = currentClass + 1;
+		if ( nextClass > CLASS_MONK )
+		{
+			nextClass = 0;
+		}
+		return nextClass;
+	}
+
+	static void refreshAIPartyEnabledState()
+	{
+		Companions::AIParty::setEnabled(Companions::AIParty::getConfiguredMemberCount() > 0);
+	}
+
+	static Companions::Definition defaultAIPartyDefinition(const int memberIndex, const int playerClass = CLASS_HEALER)
+	{
+		Companions::Definition definition;
+		definition.playerRace = RACE_HUMAN;
+		definition.playerClass = playerClass;
+		definition.role = playerClass == CLASS_HEALER ? Companions::Role::Healer : Companions::Role::Follow;
+		snprintf(definition.name, sizeof(definition.name), "AI %d %s", memberIndex + 1, playerClassLangEntry(playerClass, 0));
+		return definition;
+	}
+
+	static void logAIPartyMenuState(const char* action, const int memberIndex)
+	{
+		const auto* member = Companions::AIParty::getMember(memberIndex);
+		if ( member )
+		{
+			printlog("[AIParty] Menu %s member %d -> slot=%d name='%s' class=%s race=%d role=%s state=%s.",
+				action,
+				memberIndex + 1,
+				member->playerSlot,
+				member->character.name,
+				playerClassLangEntry(member->character.playerClass, 0),
+				member->character.playerRace,
+				Companions::roleToString(member->character.role),
+				Companions::AIParty::slotStateToString(member->state));
+		}
+		else
+		{
+			printlog("[AIParty] Menu %s member %d -> disabled.", action, memberIndex + 1);
+		}
+	}
+
+	static void toggleAIPartyMember(const int memberIndex)
+	{
+		if ( Companions::AIParty::getMember(memberIndex) )
+		{
+			Companions::AIParty::clearMember(memberIndex);
+		}
+		else
+		{
+			Companions::AIParty::setMember(memberIndex, defaultAIPartyDefinition(memberIndex));
+		}
+		refreshAIPartyEnabledState();
+		logAIPartyMenuState("toggle", memberIndex);
+	}
+
+	static void cycleAIPartyMemberClass(const int memberIndex)
+	{
+		const auto* member = Companions::AIParty::getMember(memberIndex);
+		const int currentClass = member ? member->character.playerClass : CLASS_HEALER;
+		Companions::AIParty::setMember(memberIndex, defaultAIPartyDefinition(memberIndex, nextAIPartyClass(currentClass)));
+		refreshAIPartyEnabledState();
+		logAIPartyMenuState("class", memberIndex);
+	}
+
+	static void createAIPartyPanel(Frame* card)
+	{
+		if ( !card )
+		{
+			return;
+		}
+
+		auto title = card->addField("ai_party_title", 64);
+		title->setSize(SDL_Rect{46, 286, 232, 24});
+		title->setFont(smallfont_outline);
+		title->setColor(makeColor(166, 123, 81, 255));
+		title->setJustify(Field::justify_t::CENTER);
+		title->setText("AI Party");
+
+		for ( int i = 0; i < Companions::AIParty::kMaxMembers; ++i )
+		{
+			const int y = 314 + i * 38;
+			const std::string toggleName = std::string("ai_party_toggle") + std::to_string(i);
+			const std::string className = std::string("ai_party_class") + std::to_string(i);
+			const auto* member = Companions::AIParty::getMember(i);
+
+			auto toggle = card->addButton(toggleName.c_str());
+			toggle->setUserData((void*)(intptr_t)i);
+			toggle->setStyle(Button::style_t::STYLE_CHECKBOX);
+			toggle->setPressed(member != nullptr);
+			toggle->setSize(SDL_Rect{48, y, 72, 28});
+			toggle->setText(member ? "On" : "Off");
+			toggle->setFont(smallfont_outline);
+			toggle->setColor(makeColor(255, 255, 255, 255));
+			toggle->setHighlightColor(makeColor(255, 255, 255, 255));
+			toggle->setBackground("*images/ui/Main Menus/Play/PlayerCreation/Finalize_Button_ReadyBase_00.png");
+			toggle->setBackgroundHighlighted("*images/ui/Main Menus/Play/PlayerCreation/Finalize_Button_ReadyBaseHigh_00.png");
+			toggle->setBackgroundActivated("*images/ui/Main Menus/Play/PlayerCreation/Finalize_Button_ReadyBasePress_00.png");
+			toggle->setWidgetSearchParent(card->getName());
+			toggle->setWidgetBack("back_button");
+			toggle->setWidgetRight(className.c_str());
+			toggle->setWidgetUp(i == 0 ? "class" : (std::string("ai_party_toggle") + std::to_string(i - 1)).c_str());
+			toggle->setWidgetDown(i == Companions::AIParty::kMaxMembers - 1 ? "ready" : (std::string("ai_party_toggle") + std::to_string(i + 1)).c_str());
+			toggle->setCallback([](Button& button) {
+				soundActivate();
+				const int memberIndex = static_cast<int>(reinterpret_cast<intptr_t>(button.getUserData()));
+				toggleAIPartyMember(memberIndex);
+				createCharacterCard(button.getOwner());
+			});
+
+			auto classButton = card->addButton(className.c_str());
+			classButton->setUserData((void*)(intptr_t)i);
+			classButton->setSize(SDL_Rect{126, y, 150, 28});
+			classButton->setText(member ? playerClassLangEntry(member->character.playerClass, 0) : "healer");
+			classButton->setFont(smallfont_outline);
+			classButton->setColor(makeColor(255, 255, 255, 255));
+			classButton->setHighlightColor(makeColor(255, 255, 255, 255));
+			classButton->setBackground("*images/ui/Main Menus/Play/PlayerCreation/Finalize_Button_ReadyBase_00.png");
+			classButton->setBackgroundHighlighted("*images/ui/Main Menus/Play/PlayerCreation/Finalize_Button_ReadyBaseHigh_00.png");
+			classButton->setBackgroundActivated("*images/ui/Main Menus/Play/PlayerCreation/Finalize_Button_ReadyBasePress_00.png");
+			classButton->setWidgetSearchParent(card->getName());
+			classButton->setWidgetBack("back_button");
+			classButton->setWidgetLeft(toggleName.c_str());
+			classButton->setWidgetUp(i == 0 ? "randomize_class" : (std::string("ai_party_class") + std::to_string(i - 1)).c_str());
+			classButton->setWidgetDown(i == Companions::AIParty::kMaxMembers - 1 ? "ready" : (std::string("ai_party_class") + std::to_string(i + 1)).c_str());
+			classButton->setCallback([](Button& button) {
+				soundActivate();
+				const int memberIndex = static_cast<int>(reinterpret_cast<intptr_t>(button.getUserData()));
+				cycleAIPartyMemberClass(memberIndex);
+				createCharacterCard(button.getOwner());
+			});
+		}
+	}
+
+	static void applyAIPartyToPlayerSlotsForNewGame()
+	{
+		if ( multiplayer != SINGLE || splitscreen || loadingsavegame || !Companions::AIParty::isEnabled() )
+		{
+			return;
+		}
+
+		Companions::AIParty::preparePlayerSlotsForNewGame();
+	}
+
+	static void sanitizeAIPartyLocalLobbySlots()
+	{
+		if ( currentLobbyType != LobbyType::LobbyLocal || multiplayer != SINGLE || loadingsavegame || !Companions::AIParty::isEnabled() )
+		{
+			return;
+		}
+
+		for ( int i = 0; i < Companions::AIParty::kMaxMembers; ++i )
+		{
+			const auto* member = Companions::AIParty::getMember(i);
+			if ( !member )
+			{
+				continue;
+			}
+
+			const int playerSlot = member->playerSlot;
+			if ( playerSlot <= 0 || playerSlot >= MAX_SPLITSCREEN )
+			{
+				continue;
+			}
+
+			if ( playersInLobby[playerSlot] || !client_disconnected[playerSlot] )
+			{
+				printlog("[AIParty] Reserving local slot %d for AI member %d; removing it from human lobby/splitscreen state.",
+					playerSlot,
+					i + 1);
+			}
+			playersInLobby[playerSlot] = false;
+			client_disconnected[playerSlot] = true;
+		}
+	}
+
 	static void createCharacterCard(int index) {
 		auto lobby = main_menu_frame->findFrame("lobby");
 		if (!lobby) {
@@ -17428,7 +17614,8 @@ failed:
         sendPlayerOverNet();
 		saveLastCharacter(index, multiplayer);
 
-		auto card = initCharacterCard(index, 346);
+		const bool showAIPartyPanel = shouldShowAIPartyPanel(index);
+		auto card = initCharacterCard(index, showAIPartyPanel ? 500 : 346);
         if (!card) {
             return;
         }
@@ -17961,7 +18148,7 @@ failed:
 		randomize_class->addWidgetAction("MenuPageLeftAlt", "privacy");
 		randomize_class->setWidgetBack("back_button");
 		randomize_class->setWidgetLeft("class");
-		randomize_class->setWidgetDown("ready");
+		randomize_class->setWidgetDown(showAIPartyPanel ? "ai_party_class0" : "ready");
 		randomize_class->setWidgetUp("race");
 		randomize_class->setCallback([](Button& button){randomize_class_fn(button, button.getOwner());});
 
@@ -18045,10 +18232,15 @@ failed:
 		class_button->setWidgetBack("back_button");
 		class_button->setWidgetRight("randomize_class");
 		class_button->setWidgetUp("male");
-		class_button->setWidgetDown("ready");
+		class_button->setWidgetDown(showAIPartyPanel ? "ai_party_toggle0" : "ready");
 		class_button->setTickCallback([](Widget& widget){class_button_tick_fn(*static_cast<Button*>(&widget), widget.getOwner());});
 		class_button->setCallback([](Button& button){class_button_fn(button.getOwner());});
 		(*class_button->getTickCallback())(*class_button);
+
+		if ( showAIPartyPanel )
+		{
+			createAIPartyPanel(card);
+		}
 
 		static auto ready_button_fn = [](Button& button, int index) {
 			soundActivate();
@@ -18056,7 +18248,7 @@ failed:
 		};
 
 		auto ready_button = card->addButton("ready");
-		ready_button->setSize(SDL_Rect{62, 288, 202, 52});
+		ready_button->setSize(SDL_Rect{62, showAIPartyPanel ? 442 : 288, 202, 52});
 		ready_button->setColor(makeColor(255, 255, 255, 255));
 		ready_button->setHighlightColor(makeColor(255, 255, 255, 255));
 		ready_button->setBackground("*images/ui/Main Menus/Play/PlayerCreation/Finalize_Button_ReadyBase_00.png");
@@ -18068,7 +18260,7 @@ failed:
 		ready_button->addWidgetAction("MenuPageRightAlt", "chat");
 		ready_button->addWidgetAction("MenuPageLeftAlt", "privacy");
 		ready_button->setWidgetBack("back_button");
-		ready_button->setWidgetUp("class");
+		ready_button->setWidgetUp(showAIPartyPanel ? "ai_party_toggle2" : "class");
 		ready_button->setCallback([](Button& button){ready_button_fn(button, button.getOwner());});
 		ready_button->setTickCallback([](Widget& widget){
 			if (!main_menu_frame) {
@@ -26207,6 +26399,7 @@ failed:
 				}
 
 				// set clientnum and client_disconnected[] based on the state of the lobby
+				sanitizeAIPartyLocalLobbySlots();
 				if (currentLobbyType == LobbyType::LobbyLocal) {
 		            clientnum = -1;
 		            int playercount = 0;
@@ -26220,6 +26413,12 @@ failed:
 			            }
 		            }
 		            splitscreen = playercount >= 2; // necessary for save file to be valid
+					if ( Companions::AIParty::isEnabled() )
+					{
+						printlog("[AIParty] Starting local game with %d human lobby player(s); splitscreen=%d.",
+							playercount,
+							splitscreen ? 1 : 0);
+					}
 		            assert(playercount > 0 && clientnum != -1);
 		        } else if (currentLobbyType != LobbyType::None) {
 		            // this is an online game. make SURE the splitscreen variable is false
@@ -26227,6 +26426,7 @@ failed:
 		            splitscreen = false;
 		        }
 
+				applyAIPartyToPlayerSlotsForNewGame();
 				doNewGame(!intro);
 				destroyMainMenu();
 				setupSplitscreen();

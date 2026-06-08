@@ -434,6 +434,40 @@ OPENAL_SOUND* playSoundPlayer(int player, Uint16 snd, Uint8 vol)
 	return NULL;
 }
 
+OPENAL_SOUND* playSoundNotificationPlayer(int player, Uint16 snd, Uint8 vol)
+{
+	if (no_sound)
+	{
+		return NULL;
+	}
+
+	if ( player < 0 || player >= MAXPLAYERS )
+	{
+		return NULL;
+	}
+	if ( players[player]->isLocalPlayer() )
+	{
+		return playSoundNotification(snd, vol);
+	}
+	else if ( multiplayer == SERVER && vol > 0 )
+	{
+		if ( client_disconnected[player] || player <= 0 )
+		{
+			return NULL;
+		}
+		memcpy(net_packet->data, "SNDN", 4);
+		SDLNet_Write16(snd, &net_packet->data[4]);
+		net_packet->data[6] = vol;
+		net_packet->address.host = net_clients[player - 1].host;
+		net_packet->address.port = net_clients[player - 1].port;
+		net_packet->len = 7;
+		sendPacketSafe(net_sock, -1, net_packet, player - 1);
+		return NULL;
+	}
+
+	return NULL;
+}
+
 /*-------------------------------------------------------------------------------
 
 	playSoundPos
@@ -607,6 +641,32 @@ OPENAL_SOUND* playSound(Uint16 snd, Uint8 vol)
 
 	OPENAL_Channel_SetChannelGroup(channel, getChannelGroupForSoundIndex(snd));
 
+	OPENAL_Channel_Play(channel);
+
+	return channel;
+}
+
+OPENAL_SOUND* playSoundNotification(Uint16 snd, Uint8 vol)
+{
+	if (no_sound)
+	{
+		return NULL;
+	}
+#ifndef SOUND
+	return NULL;
+#endif
+	if (!openal_context || snd < 0 || snd >= numsounds || !music_notification_group)
+	{
+		return NULL;
+	}
+	if (sounds[snd] == NULL || vol == 0)
+	{
+		return NULL;
+	}
+
+	OPENAL_SOUND* channel = OPENAL_CreateChannel(sounds[snd]);
+	OPENAL_Channel_SetVolume(channel, vol / 255.f);
+	OPENAL_Channel_SetChannelGroup(channel, music_notification_group);
 	OPENAL_Channel_Play(channel);
 
 	return channel;

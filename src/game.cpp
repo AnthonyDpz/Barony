@@ -52,12 +52,136 @@
 #include "ui/Image.hpp"
 #include "ui/MainMenu.hpp"
 #include "ui/LoadingScreen.hpp"
+#include "companions/AIPartyManager.hpp"
 
 #include "UnicodeDecoder.h"
 
 #include <atomic>
+#include <cctype>
+#include <cstring>
 #include <future>
 #include <thread>
+
+namespace
+{
+	char aipartyToLoad[256] = "";
+
+	bool caseInsensitiveEquals(const char* left, const char* right)
+	{
+		if ( !left || !right )
+		{
+			return false;
+		}
+		while ( *left && *right )
+		{
+			if ( std::tolower(static_cast<unsigned char>(*left))
+				!= std::tolower(static_cast<unsigned char>(*right)) )
+			{
+				return false;
+			}
+			++left;
+			++right;
+		}
+		return *left == '\0' && *right == '\0';
+	}
+
+	char* trimArgumentToken(char* token)
+	{
+		while ( token && *token == ' ' )
+		{
+			++token;
+		}
+		if ( !token )
+		{
+			return token;
+		}
+		char* end = token + strlen(token);
+		while ( end > token && (*(end - 1) == ' ' || *(end - 1) == '\t') )
+		{
+			--end;
+		}
+		*end = '\0';
+		return token;
+	}
+
+	int classFromArgumentToken(const char* token)
+	{
+		if ( !token || !token[0] )
+		{
+			return -1;
+		}
+		for ( int c = 0; c <= CLASS_MONK; ++c )
+		{
+			if ( caseInsensitiveEquals(token, playerClassLangEntry(c, 0)) )
+			{
+				return c;
+			}
+		}
+		return -1;
+	}
+
+	void configureAIPartyFromArgument()
+	{
+		if ( !aipartyToLoad[0] )
+		{
+			return;
+		}
+
+		Companions::AIParty::reset();
+		Companions::AIParty::setEnabled(false);
+
+		if ( caseInsensitiveEquals(aipartyToLoad, "off") || caseInsensitiveEquals(aipartyToLoad, "none") )
+		{
+			printlog("[AIParty] Disabled by command line.");
+			aipartyToLoad[0] = '\0';
+			return;
+		}
+
+		char buffer[sizeof(aipartyToLoad)] = {};
+		strncpy(buffer, aipartyToLoad, sizeof(buffer) - 1);
+
+		int memberIndex = 0;
+		for ( char* token = strtok(buffer, ","); token; token = strtok(nullptr, ",") )
+		{
+			if ( memberIndex >= Companions::AIParty::kMaxMembers )
+			{
+				printlog("[AIParty] Ignoring extra command-line member '%s' (max %d).",
+					token, Companions::AIParty::kMaxMembers);
+				continue;
+			}
+
+			token = trimArgumentToken(token);
+			const int playerClass = classFromArgumentToken(token);
+			if ( playerClass < 0 )
+			{
+				printlog("[AIParty] Ignoring unknown command-line class '%s'.", token);
+				continue;
+			}
+
+			Companions::Definition definition;
+			definition.playerClass = playerClass;
+			definition.role = playerClass == CLASS_HEALER ? Companions::Role::Healer : Companions::Role::Follow;
+			snprintf(definition.name, sizeof(definition.name), "AI %s", playerClassLangEntry(playerClass, 0));
+			if ( Companions::AIParty::setMember(memberIndex, definition) )
+			{
+				const auto* member = Companions::AIParty::getMember(memberIndex);
+				printlog("[AIParty] Configured slot %d as '%s' class=%s role=%s state=%s.",
+					member ? member->playerSlot : -1,
+					definition.name,
+					playerClassLangEntry(playerClass, 0),
+					Companions::roleToString(definition.role),
+					member ? Companions::AIParty::slotStateToString(member->state) : "unknown");
+				++memberIndex;
+			}
+		}
+
+		Companions::AIParty::setEnabled(memberIndex > 0);
+		printlog("[AIParty] %s with %d configured member(s).",
+			Companions::AIParty::isEnabled() ? "Enabled" : "Disabled",
+			Companions::AIParty::getConfiguredMemberCount());
+		aipartyToLoad[0] = '\0';
+	}
+}
 
 #ifdef LINUX
 //Sigsegv catching stuff.
@@ -7260,6 +7384,16 @@ int main(int argc, char** argv)
 					{
 						strcpy(classtoquickstart, argv[c] + 12);
 					}
+					else if (!strncmp(argv[c], "-aiparty=", 9))
+					{
+						strncpy(aipartyToLoad, argv[c] + 9, sizeof(aipartyToLoad) - 1);
+						aipartyToLoad[sizeof(aipartyToLoad) - 1] = '\0';
+					}
+					else if (!strcmp(argv[c], "-aipartytestenemy"))
+					{
+						Companions::AIParty::setDevTestEnemyEnabled(true);
+						printlog("[AIParty] Dev test enemy spawn enabled.");
+					}
 					else if (!strncmp(argv[c], "-datadir=", 9))
 					{
 						datadirsz = std::min(sizeof(datadir) - 1, strlen(argv[c] + 9));
@@ -7372,6 +7506,7 @@ int main(int argc, char** argv)
 			exit(c);
 		}
 		initialized = true;
+		configureAIPartyFromArgument();
 
 		// initialize player conducts
 		setDefaultPlayerConducts();
@@ -7638,6 +7773,7 @@ int main(int argc, char** argv)
 						local_rng.getSeed(&uniqueGameKey, sizeof(uniqueGameKey));
 						uniqueLobbyKey = local_rng.getU32();
 						net_rng.seedBytes(&uniqueGameKey, sizeof(uniqueGameKey));
+						Companions::AIParty::preparePlayerSlotsForNewGame();
 						doNewGame(false);
 					}
 					else

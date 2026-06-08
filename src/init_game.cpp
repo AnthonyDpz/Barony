@@ -613,42 +613,45 @@ void deinitGame()
 		safePacketsReceivedMap[c].clear();
 	}
 #ifdef SOUND
-#ifdef USE_OPENAL //TODO: OpenAL is now all of the broken...
-#define FMOD_Channel_Stop OPENAL_Channel_Stop
-#define FMOD_Sound_Release OPENAL_Sound_Release
+#ifdef USE_FMOD
+#define AUDIO_STOP(channel) do { if (channel) { (channel)->stop(); } } while (0)
+#define AUDIO_RELEASE(sound) do { if (sound) { (sound)->release(); } } while (0)
+#elif defined USE_OPENAL
+#define AUDIO_STOP(channel) do { if (channel) { OPENAL_Channel_Stop(channel); } } while (0)
+#define AUDIO_RELEASE(sound) do { if (sound) { OPENAL_Sound_Release(sound); } } while (0)
 #endif
 	if ( !no_sound )
 	{
-		music_channel->stop();
-		music_channel2->stop();
-		introductionmusic->release();
-		intermissionmusic->release();
-		minetownmusic->release();
-		splashmusic->release();
-		librarymusic->release();
-		shopmusic->release();
-		herxmusic->release();
-		templemusic->release();
-		endgamemusic->release();
-		escapemusic->release();
-		devilmusic->release();
-		sanctummusic->release();
-		gnomishminesmusic->release();
-		greatcastlemusic->release();
-		sokobanmusic->release();
-		caveslairmusic->release();
-		bramscastlemusic->release();
-		hamletmusic->release();
-		tutorialmusic->release();
-		gameovermusic->release();
-		introstorymusic->release();
+		AUDIO_STOP(music_channel);
+		AUDIO_STOP(music_channel2);
+		AUDIO_RELEASE(introductionmusic);
+		AUDIO_RELEASE(intermissionmusic);
+		AUDIO_RELEASE(minetownmusic);
+		AUDIO_RELEASE(splashmusic);
+		AUDIO_RELEASE(librarymusic);
+		AUDIO_RELEASE(shopmusic);
+		AUDIO_RELEASE(herxmusic);
+		AUDIO_RELEASE(templemusic);
+		AUDIO_RELEASE(endgamemusic);
+		AUDIO_RELEASE(escapemusic);
+		AUDIO_RELEASE(devilmusic);
+		AUDIO_RELEASE(sanctummusic);
+		AUDIO_RELEASE(gnomishminesmusic);
+		AUDIO_RELEASE(greatcastlemusic);
+		AUDIO_RELEASE(sokobanmusic);
+		AUDIO_RELEASE(caveslairmusic);
+		AUDIO_RELEASE(bramscastlemusic);
+		AUDIO_RELEASE(hamletmusic);
+		AUDIO_RELEASE(tutorialmusic);
+		AUDIO_RELEASE(gameovermusic);
+		AUDIO_RELEASE(introstorymusic);
 #ifdef USE_FMOD
 		ensembleSounds.deinit();
 #endif
 
 		for ( int c = 0; c < NUMMINESMUSIC; c++ )
 		{
-			minesmusic[c]->release();
+			AUDIO_RELEASE(minesmusic[c]);
 		}
 		if ( minesmusic )
 		{
@@ -656,7 +659,7 @@ void deinitGame()
 		}
 		for ( int c = 0; c < NUMSWAMPMUSIC; c++ )
 		{
-			swampmusic[c]->release();
+			AUDIO_RELEASE(swampmusic[c]);
 		}
 		if ( swampmusic )
 		{
@@ -664,7 +667,7 @@ void deinitGame()
 		}
 		for ( int c = 0; c < NUMLABYRINTHMUSIC; c++ )
 		{
-			labyrinthmusic[c]->release();
+			AUDIO_RELEASE(labyrinthmusic[c]);
 		}
 		if ( labyrinthmusic )
 		{
@@ -672,7 +675,7 @@ void deinitGame()
 		}
 		for ( int c = 0; c < NUMRUINSMUSIC; c++ )
 		{
-			ruinsmusic[c]->release();
+			AUDIO_RELEASE(ruinsmusic[c]);
 		}
 		if ( ruinsmusic )
 		{
@@ -680,7 +683,7 @@ void deinitGame()
 		}
 		for ( int c = 0; c < NUMUNDERWORLDMUSIC; c++ )
 		{
-			underworldmusic[c]->release();
+			AUDIO_RELEASE(underworldmusic[c]);
 		}
 		if ( underworldmusic )
 		{
@@ -688,7 +691,7 @@ void deinitGame()
 		}
 		for ( int c = 0; c < NUMHELLMUSIC; c++ )
 		{
-			hellmusic[c]->release();
+			AUDIO_RELEASE(hellmusic[c]);
 		}
 		if ( hellmusic )
 		{
@@ -696,7 +699,7 @@ void deinitGame()
 		}
 		for ( int c = 0; c < NUMMINOTAURMUSIC; c++ )
 		{
-			minotaurmusic[c]->release();
+			AUDIO_RELEASE(minotaurmusic[c]);
 		}
 		if ( minotaurmusic )
 		{
@@ -704,7 +707,7 @@ void deinitGame()
 		}
 		for ( int c = 0; c < NUMCAVESMUSIC; c++ )
 		{
-			cavesmusic[c]->release();
+			AUDIO_RELEASE(cavesmusic[c]);
 		}
 		if ( cavesmusic )
 		{
@@ -712,7 +715,7 @@ void deinitGame()
 		}
 		for ( int c = 0; c < NUMCITADELMUSIC; c++ )
 		{
-			citadelmusic[c]->release();
+			AUDIO_RELEASE(citadelmusic[c]);
 		}
 		if ( citadelmusic )
 		{
@@ -720,7 +723,7 @@ void deinitGame()
 		}
 		for ( int c = 0; c < NUMINTROMUSIC; c++ )
 		{
-			intromusic[c]->release();
+			AUDIO_RELEASE(intromusic[c]);
 		}
 		if ( intromusic )
 		{
@@ -728,16 +731,16 @@ void deinitGame()
 		}
 		for ( int c = 0; c < NUMFORTRESSMUSIC; c++ )
 		{
-			fortressmusic[c]->release();
+			AUDIO_RELEASE(fortressmusic[c]);
 		}
 		if ( fortressmusic )
 		{
 			free(fortressmusic);
 		}
 	}
-#ifdef USE_OPENAL
-#undef FMOD_Channel_Stop
-#undef FMOD_Sound_Release
+#if defined USE_FMOD || defined USE_OPENAL
+#undef AUDIO_STOP
+#undef AUDIO_RELEASE
 #endif
 #endif
 

@@ -29,6 +29,48 @@
 
 -------------------------------------------------------------------------------*/
 
+static bool playerKnowsSpell(const int player, const int spellID)
+{
+	if ( player < 0 || player >= MAXPLAYERS || !players[player] )
+	{
+		return false;
+	}
+	for ( node_t* node = players[player]->magic.spellList.first; node; node = node->next )
+	{
+		spell_t* spell = static_cast<spell_t*>(node->element);
+		if ( spell && spell->ID == spellID )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static void grantAllSpellbookSpellsToPlayer(const int player)
+{
+	if ( player < 0 || player >= MAXPLAYERS || !players[player] || !stats[player] )
+	{
+		return;
+	}
+
+	for ( int itemType = 0; itemType < NUMITEMS; ++itemType )
+	{
+		if ( items[itemType].category != SPELLBOOK )
+		{
+			continue;
+		}
+
+		const int spellID = getSpellIDFromSpellbook(itemType);
+		if ( spellID <= SPELL_NONE || !getSpellFromID(spellID) || playerKnowsSpell(player, spellID) )
+		{
+			continue;
+		}
+
+		// Use the normal spell learning path so the spell list and SPELL_ITEM inventory stay in sync.
+		addSpell(spellID, player, true);
+	}
+}
+
 void initClassStats(const int classnum, void* myStats)
 {
 	if ( !myStats ) { return; }
@@ -1621,6 +1663,8 @@ void initClass(const int player)
 			}
 			free(item);
 		}
+
+		grantAllSpellbookSpellsToPlayer(player);
 	}
 	// arcanist
 	else if ( client_classes[player] == CLASS_ARCANIST )

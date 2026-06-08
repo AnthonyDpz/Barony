@@ -27,62 +27,67 @@ bool loadMusic()
 #ifdef EDITOR
 	return true;
 #endif
+#if defined USE_FMOD || defined USE_OPENAL
 #ifdef USE_FMOD
-    if ( NUMMINESMUSIC > 0 )
-    {
-        minesmusic = (FMOD::Sound**)malloc(sizeof(FMOD::Sound*) * NUMMINESMUSIC);
-        memset(minesmusic, 0, sizeof(FMOD::Sound*) * NUMMINESMUSIC);
-    }
-    if ( NUMSWAMPMUSIC > 0 )
-    {
-        swampmusic = (FMOD::Sound**)malloc(sizeof(FMOD::Sound*) * NUMSWAMPMUSIC);
-        memset(swampmusic, 0, sizeof(FMOD::Sound*) * NUMSWAMPMUSIC);
-    }
-    if ( NUMLABYRINTHMUSIC > 0 )
-    {
-        labyrinthmusic = (FMOD::Sound**)malloc(sizeof(FMOD::Sound*) * NUMLABYRINTHMUSIC);
-        memset(labyrinthmusic, 0, sizeof(FMOD::Sound*) * NUMLABYRINTHMUSIC);
-    }
-    if ( NUMRUINSMUSIC > 0 )
-    {
-        ruinsmusic = (FMOD::Sound**)malloc(sizeof(FMOD::Sound*) * NUMRUINSMUSIC);
-        memset(ruinsmusic, 0, sizeof(FMOD::Sound*) * NUMRUINSMUSIC);
-    }
-    if ( NUMUNDERWORLDMUSIC > 0 )
-    {
-        underworldmusic = (FMOD::Sound**)malloc(sizeof(FMOD::Sound*) * NUMUNDERWORLDMUSIC);
-        memset(underworldmusic, 0, sizeof(FMOD::Sound*) * NUMUNDERWORLDMUSIC);
-    }
-    if ( NUMHELLMUSIC > 0 )
-    {
-        hellmusic = (FMOD::Sound**)malloc(sizeof(FMOD::Sound*) * NUMHELLMUSIC);
-        memset(hellmusic, 0, sizeof(FMOD::Sound*) * NUMHELLMUSIC);
-    }
-    if ( NUMMINOTAURMUSIC > 0 )
-    {
-        minotaurmusic = (FMOD::Sound**)malloc(sizeof(FMOD::Sound*) * NUMMINOTAURMUSIC);
-        memset(minotaurmusic, 0, sizeof(FMOD::Sound*) * NUMMINOTAURMUSIC);
-    }
-    if ( NUMCAVESMUSIC > 0 )
-    {
-        cavesmusic = (FMOD::Sound**)malloc(sizeof(FMOD::Sound*) * NUMCAVESMUSIC);
-        memset(cavesmusic, 0, sizeof(FMOD::Sound*) * NUMCAVESMUSIC);
-    }
-    if ( NUMCITADELMUSIC > 0 )
-    {
-        citadelmusic = (FMOD::Sound**)malloc(sizeof(FMOD::Sound*) * NUMCITADELMUSIC);
-        memset(citadelmusic, 0, sizeof(FMOD::Sound*) * NUMCITADELMUSIC);
-    }
-    if ( NUMINTROMUSIC > 0 )
-    {
-        intromusic = (FMOD::Sound**)malloc(sizeof(FMOD::Sound*) * NUMINTROMUSIC);
-        memset(intromusic, 0, sizeof(FMOD::Sound*) * NUMINTROMUSIC);
-    }
-	if ( NUMFORTRESSMUSIC > 0 )
-	{
-		fortressmusic = (FMOD::Sound**)malloc(sizeof(FMOD::Sound*) * NUMINTROMUSIC);
-		memset(fortressmusic, 0, sizeof(FMOD::Sound*) * NUMINTROMUSIC);
-	}
+	typedef FMOD::Sound MusicBuffer;
+#elif defined USE_OPENAL
+	typedef OPENAL_BUFFER MusicBuffer;
+#endif
+	    if ( NUMMINESMUSIC > 0 )
+	    {
+	        minesmusic = (MusicBuffer**)malloc(sizeof(MusicBuffer*) * NUMMINESMUSIC);
+	        memset(minesmusic, 0, sizeof(MusicBuffer*) * NUMMINESMUSIC);
+	    }
+	    if ( NUMSWAMPMUSIC > 0 )
+	    {
+	        swampmusic = (MusicBuffer**)malloc(sizeof(MusicBuffer*) * NUMSWAMPMUSIC);
+	        memset(swampmusic, 0, sizeof(MusicBuffer*) * NUMSWAMPMUSIC);
+	    }
+	    if ( NUMLABYRINTHMUSIC > 0 )
+	    {
+	        labyrinthmusic = (MusicBuffer**)malloc(sizeof(MusicBuffer*) * NUMLABYRINTHMUSIC);
+	        memset(labyrinthmusic, 0, sizeof(MusicBuffer*) * NUMLABYRINTHMUSIC);
+	    }
+	    if ( NUMRUINSMUSIC > 0 )
+	    {
+	        ruinsmusic = (MusicBuffer**)malloc(sizeof(MusicBuffer*) * NUMRUINSMUSIC);
+	        memset(ruinsmusic, 0, sizeof(MusicBuffer*) * NUMRUINSMUSIC);
+	    }
+	    if ( NUMUNDERWORLDMUSIC > 0 )
+	    {
+	        underworldmusic = (MusicBuffer**)malloc(sizeof(MusicBuffer*) * NUMUNDERWORLDMUSIC);
+	        memset(underworldmusic, 0, sizeof(MusicBuffer*) * NUMUNDERWORLDMUSIC);
+	    }
+	    if ( NUMHELLMUSIC > 0 )
+	    {
+	        hellmusic = (MusicBuffer**)malloc(sizeof(MusicBuffer*) * NUMHELLMUSIC);
+	        memset(hellmusic, 0, sizeof(MusicBuffer*) * NUMHELLMUSIC);
+	    }
+	    if ( NUMMINOTAURMUSIC > 0 )
+	    {
+	        minotaurmusic = (MusicBuffer**)malloc(sizeof(MusicBuffer*) * NUMMINOTAURMUSIC);
+	        memset(minotaurmusic, 0, sizeof(MusicBuffer*) * NUMMINOTAURMUSIC);
+	    }
+	    if ( NUMCAVESMUSIC > 0 )
+	    {
+	        cavesmusic = (MusicBuffer**)malloc(sizeof(MusicBuffer*) * NUMCAVESMUSIC);
+	        memset(cavesmusic, 0, sizeof(MusicBuffer*) * NUMCAVESMUSIC);
+	    }
+	    if ( NUMCITADELMUSIC > 0 )
+	    {
+	        citadelmusic = (MusicBuffer**)malloc(sizeof(MusicBuffer*) * NUMCITADELMUSIC);
+	        memset(citadelmusic, 0, sizeof(MusicBuffer*) * NUMCITADELMUSIC);
+	    }
+	    if ( NUMINTROMUSIC > 0 )
+	    {
+	        intromusic = (MusicBuffer**)malloc(sizeof(MusicBuffer*) * NUMINTROMUSIC);
+	        memset(intromusic, 0, sizeof(MusicBuffer*) * NUMINTROMUSIC);
+	    }
+		if ( NUMFORTRESSMUSIC > 0 )
+		{
+			fortressmusic = (MusicBuffer**)malloc(sizeof(MusicBuffer*) * NUMFORTRESSMUSIC);
+			memset(fortressmusic, 0, sizeof(MusicBuffer*) * NUMFORTRESSMUSIC);
+		}
 #endif
 
     bool introMusicChanged;
@@ -173,6 +178,7 @@ void playMusic(FMOD::Sound* sound, bool loop, bool crossfade, bool resume)
 }
 #endif
 
+#ifdef USE_FMOD
 bool shopmusicplaying = false;
 bool combatmusicplaying = false;
 bool minotaurmusicplaying = false;
@@ -183,7 +189,6 @@ bool sanctummusicplaying = false;
 
 int currenttrack = -1;
 
-#ifdef USE_FMOD
 void handleLevelMusic()
 {
 	if (no_sound)

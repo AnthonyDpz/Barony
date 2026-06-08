@@ -30,6 +30,9 @@
 #include "classdescriptions.hpp"
 #include "ui/MainMenu.hpp"
 #include "interface/consolecommand.hpp"
+#include "companions/AIPartyController.hpp"
+#include "companions/AIPartyManager.hpp"
+#include "companions/CompanionManager.hpp"
 #ifdef USE_PLAYFAB
 #include "playfab.hpp"
 #endif
@@ -6147,6 +6150,11 @@ void actPlayer(Entity* my)
 	{
 		return;
 	}
+	if ( PLAYER_NUM == 0 && my->ticks > 10 )
+	{
+		Companions::spawnStartingCompanionsForPlayer(PLAYER_NUM);
+	}
+	Companions::AIParty::updatePlayerController(*my);
 	if ( logCheckObstacle )
 	{
 		if ( ticks % 50 == 0 )
@@ -10758,10 +10766,12 @@ void actPlayer(Entity* my)
 		{
 			my->handleEffects(stats[PLAYER_NUM]); // hunger, regaining hp/mp, poison, etc.
 
-			if ( client_disconnected[PLAYER_NUM] || stats[PLAYER_NUM]->HP <= 0 )
+			const bool simulatedAIPartySlot = Companions::AIParty::isSimulatedPlayerSlot(PLAYER_NUM);
+			const bool playerSlotDisconnected = client_disconnected[PLAYER_NUM] && !simulatedAIPartySlot;
+			if ( playerSlotDisconnected || stats[PLAYER_NUM]->HP <= 0 )
 			{
 				bool doDeathProcedure = true;
-				if ( client_disconnected[PLAYER_NUM] )
+				if ( playerSlotDisconnected )
 				{
 					doDeathProcedure = true;
 				}

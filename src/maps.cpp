@@ -28,6 +28,7 @@
 #include "mod_tools.hpp"
 #include "menu.hpp"
 #include "ui/MainMenu.hpp"
+#include "companions/AIPartyManager.hpp"
 
 int startfloor = 0;
 BaronyRNG map_rng;
@@ -7080,7 +7081,8 @@ void assignActions(map_t* map)
 			{
 				if ( numplayers >= 0 && numplayers < MAXPLAYERS )
 				{
-					if ( client_disconnected[numplayers] && !intro )
+					const bool simulatedPlayerSlot = Companions::AIParty::isSimulatedPlayerSlot(numplayers);
+					if ( client_disconnected[numplayers] && !intro && !simulatedPlayerSlot )
 					{
 						// don't spawn missing players
 						++numplayers;
@@ -7184,6 +7186,17 @@ void assignActions(map_t* map)
 					entity->flags[BLOCKSIGHT] = true;
 					entity->skill[2] = numplayers; // skill[2] == PLAYER_NUM
 					players[numplayers]->entity = entity;
+					if ( Companions::AIParty::markSpawnedForPlayerSlot(numplayers) )
+					{
+						printlog("[AIParty] Spawned AI player entity for slot %d (uid=%u, name='%s').",
+							numplayers,
+							entity->getUID(),
+							stats[numplayers]->name);
+						if ( numplayers > 0 && stats[numplayers] )
+						{
+							messagePlayer(0, MESSAGE_STATUS, "[AIParty] %s joined your party.", stats[numplayers]->name);
+						}
+					}
 					if ( entity->playerStartDir == -1 )
 					{
 						entity->yaw = (map_rng.rand() % 8) * 45 * (PI / 180.f);
@@ -7200,7 +7213,6 @@ void assignActions(map_t* map)
 							createMinotaurTimer(entity, map, map_server_rng.getU32());
 						}
 					}
-
 					if ( !revived )
 					{
 						int hpMod = Entity::getHPRestoreOnLevelUp(entity, stats[numplayers], 0, true);

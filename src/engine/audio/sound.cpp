@@ -50,7 +50,7 @@ bool FMODErrorCheck()
 	{
 		return false;
 	}
-	if (fmod_result != FMOD_OK)
+	if ( audioReloadFailed(fmod_result) )
 	{
 		printlog("[FMOD Error] Error Code (%d): \"%s\"\n", fmod_result, FMOD_ErrorString(fmod_result)); //Report the FMOD error.
 		return true;
@@ -602,7 +602,6 @@ ALCdevice  *openal_device = nullptr;
 //#define openal_maxchannels 100
 
 OPENAL_BUFFER** sounds = nullptr;
-Uint32 numsounds = 0;
 OPENAL_BUFFER** minesmusic = NULL;
 OPENAL_BUFFER** swampmusic = NULL;
 OPENAL_BUFFER** labyrinthmusic = NULL;
@@ -632,6 +631,7 @@ OPENAL_BUFFER* sokobanmusic = NULL;
 OPENAL_BUFFER* caveslairmusic = NULL;
 OPENAL_BUFFER* bramscastlemusic = NULL;
 OPENAL_BUFFER* hamletmusic = NULL;
+OPENAL_BUFFER** fortressmusic = NULL;
 OPENAL_BUFFER* tutorialmusic = nullptr;
 OPENAL_BUFFER* gameovermusic = nullptr;
 OPENAL_BUFFER* introstorymusic = nullptr;
@@ -823,19 +823,30 @@ static int get_firstfreechannel()
 	return i;
 }
 
-void setGlobalVolume(real_t master, real_t music, real_t gameplay, real_t ambient, real_t environment) {
-    master = std::min(std::max(0.0, master), 1.0);
-    music = std::min(std::max(0.0, music / 4.0), 1.0); // music volume cut in half because the music is loud...
-    gameplay = std::min(std::max(0.0, gameplay), 1.0);
-    ambient = std::min(std::max(0.0, ambient), 1.0);
-    environment = std::min(std::max(0.0, environment), 1.0);
-
-	OPENAL_ChannelGroup_SetVolume(music_group, master * music);
-	OPENAL_ChannelGroup_SetVolume(sound_group, master * gameplay);
-	OPENAL_ChannelGroup_SetVolume(soundAmbient_group, master * ambient);
-	OPENAL_ChannelGroup_SetVolume(soundEnvironment_group, master * environment);
-	OPENAL_ChannelGroup_SetVolume(music_notification_group, master * gameplay);
+void setAudioDevice(const std::string& device)
+{
+	return;
 }
+
+void setRecordDevice(const std::string& device)
+{
+	return;
+}
+
+void setGlobalVolume(real_t master, real_t music, real_t gameplay, real_t ambient, real_t environment, real_t notification) {
+	    master = std::min(std::max(0.0, master), 1.0);
+	    music = std::min(std::max(0.0, music / 4.0), 1.0); // music volume cut in half because the music is loud...
+	    gameplay = std::min(std::max(0.0, gameplay), 1.0);
+	    ambient = std::min(std::max(0.0, ambient), 1.0);
+	    environment = std::min(std::max(0.0, environment), 1.0);
+		notification = std::min(std::max(0.0, notification), 1.0);
+
+		OPENAL_ChannelGroup_SetVolume(music_group, master * music);
+		OPENAL_ChannelGroup_SetVolume(sound_group, master * gameplay);
+		OPENAL_ChannelGroup_SetVolume(soundAmbient_group, master * ambient);
+		OPENAL_ChannelGroup_SetVolume(soundEnvironment_group, master * environment);
+		OPENAL_ChannelGroup_SetVolume(music_notification_group, master * notification);
+	}
 
 void sound_update(int player, int index, int numplayers)
 {
@@ -1394,8 +1405,50 @@ bool physfsSearchMusicToUpdate()
 	return false;
 }
 
+#if defined USE_FMOD || defined USE_OPENAL
 #ifdef USE_FMOD
-FMOD_RESULT physfsReloadMusic_helper_reloadMusicArray(uint32_t numMusic, const char* filenameTemplate, FMOD::Sound** musicArray, bool reloadAll)
+typedef FMOD_RESULT AudioReloadResult;
+typedef FMOD::Sound AudioMusicBuffer;
+#define AUDIO_RELOAD_OK FMOD_OK
+#elif defined USE_OPENAL
+typedef int AudioReloadResult;
+typedef OPENAL_BUFFER AudioMusicBuffer;
+#define AUDIO_RELOAD_OK 1
+#endif
+
+static void audioReleaseMusic(AudioMusicBuffer* music)
+{
+	if ( !music )
+	{
+		return;
+	}
+#ifdef USE_FMOD
+	music->release();
+#elif defined USE_OPENAL
+	OPENAL_Sound_Release(music);
+#endif
+}
+
+static AudioReloadResult audioLoadMusicFile(const char* path, AudioMusicBuffer** music, bool preload, bool defaultMode = false)
+{
+#ifdef USE_FMOD
+	const FMOD_MODE mode = defaultMode ? FMOD_DEFAULT : FMOD_2D;
+	return preload
+		? fmod_system->createSound(path, mode, nullptr, music)
+		: fmod_system->createStream(path, mode, nullptr, music);
+#elif defined USE_OPENAL
+	return preload
+		? OPENAL_CreateSound(path, false, music)
+		: OPENAL_CreateStreamSound(path, music);
+#endif
+}
+
+static bool audioReloadFailed(AudioReloadResult result)
+{
+	return result != AUDIO_RELOAD_OK;
+}
+
+AudioReloadResult physfsReloadMusic_helper_reloadMusicArray(uint32_t numMusic, const char* filenameTemplate, AudioMusicBuffer** musicArray, bool reloadAll)
 {
 	for ( int c = 0; c < numMusic; c++ )
 	{
@@ -1406,29 +1459,22 @@ FMOD_RESULT physfsReloadMusic_helper_reloadMusicArray(uint32_t numMusic, const c
 			if ( musicDir.compare("./") != 0 || reloadAll )
 			{
 				musicDir.append(PHYSFS_getDirSeparator()).append(tempstr);
-				printlog("[PhysFS]: Loading music file %s...", tempstr);
-				if ( musicArray )
-				{
-					musicArray[c]->release();
-				}
-                if ( musicPreload )
-                {
-                    fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &musicArray[c]); //TODO: Any other FMOD_MODEs should be used here? FMOD_SOFTWARE -> what now? FMOD_2D? LOOP?
-                }
-                else
-                {
-                    fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &musicArray[c]); //TODO: Any other FMOD_MODEs should be used here? FMOD_SOFTWARE -> what now? FMOD_2D? LOOP?
-                }
-                if (fmod_result != FMOD_OK)
-                {
-                    printlog("[PhysFS]: ERROR: Failed reloading music file \"%s\".");
-                    return fmod_result;
-                }
+					printlog("[PhysFS]: Loading music file %s...", tempstr);
+					if ( musicArray )
+					{
+						audioReleaseMusic(musicArray[c]);
+					}
+						AudioReloadResult result = audioLoadMusicFile(musicDir.c_str(), &musicArray[c], musicPreload);
+		                if (audioReloadFailed(result))
+	                {
+	                    printlog("[PhysFS]: ERROR: Failed reloading music file \"%s\".");
+	                    return result;
+	                }
 			}
 		}
 	}
 
-	return FMOD_OK;
+	return AUDIO_RELOAD_OK;
 }
 #endif
 
@@ -1441,11 +1487,6 @@ void physfsReloadMusic(bool &introMusicChanged, bool reloadAll) //TODO: This sho
 #ifdef SOUND
 	int index = 0;
 #ifdef USE_OPENAL
-#define FMOD_System_CreateStream(A, B, C, D, E) OPENAL_CreateStreamSound(B, E) //TODO: If this is still needed, it's probably now broke!
-#define FMOD_SOUND OPENAL_BUFFER
-#define fmod_system 0
-#define FMOD_SOFTWARE 0
-#define FMOD_Sound_Release OPENAL_Sound_Release
 	int fmod_result;
 #endif
 	bool ensembleNeedsUpdate = false;
@@ -1464,295 +1505,295 @@ void physfsReloadMusic(bool &introMusicChanged, bool reloadAll) //TODO: This sho
 					case 0:
 						if ( introductionmusic )
 						{
-							introductionmusic->release();
+							audioReleaseMusic(introductionmusic);
 						}
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &introductionmusic); //TODO: FMOD_SOFTWARE -> what now? FMOD_2D? FMOD_LOOP_NORMAL? More things? Something else?
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &introductionmusic, true); //TODO: FMOD_SOFTWARE -> what now? FMOD_2D? FMOD_LOOP_NORMAL? More things? Something else?
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &introductionmusic); //TODO: FMOD_SOFTWARE -> what now? FMOD_2D? FMOD_LOOP_NORMAL? More things? Something else?
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &introductionmusic, false); //TODO: FMOD_SOFTWARE -> what now? FMOD_2D? FMOD_LOOP_NORMAL? More things? Something else?
                         }
 						break;
 					case 1:
 						if ( intermissionmusic )
 						{
-							intermissionmusic->release();
+							audioReleaseMusic(intermissionmusic);
 						}
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &intermissionmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &intermissionmusic, true);
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &intermissionmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &intermissionmusic, false);
                         }
 						break;
 					case 2:
 						if ( minetownmusic )
 						{
-							minetownmusic->release();
+							audioReleaseMusic(minetownmusic);
 						}
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &minetownmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &minetownmusic, true);
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &minetownmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &minetownmusic, false);
                         }
 						break;
 					case 3:
 						if ( splashmusic )
 						{
-							splashmusic->release();
+							audioReleaseMusic(splashmusic);
 						}
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &splashmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &splashmusic, true);
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &splashmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &splashmusic, false);
                         }
 						break;
 					case 4:
 						if ( librarymusic )
 						{
-							librarymusic->release();
+							audioReleaseMusic(librarymusic);
 						}
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &librarymusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &librarymusic, true);
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &librarymusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &librarymusic, false);
                         }
 						break;
 					case 5:
 						if ( shopmusic )
 						{
-							shopmusic->release();
+							audioReleaseMusic(shopmusic);
 						}
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &shopmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &shopmusic, true);
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &shopmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &shopmusic, false);
                         }
 						break;
 					case 6:
 						if ( herxmusic )
 						{
-							herxmusic->release();
+							audioReleaseMusic(herxmusic);
 						}
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &herxmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &herxmusic, true);
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &herxmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &herxmusic, false);
                         }
 						break;
 					case 7:
 						if ( templemusic )
 						{
-							templemusic->release();
+							audioReleaseMusic(templemusic);
 						}
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &templemusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &templemusic, true);
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &templemusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &templemusic, false);
                         }
 						break;
 					case 8:
 						if ( endgamemusic )
 						{
-							endgamemusic->release();
+							audioReleaseMusic(endgamemusic);
 						}
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &endgamemusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &endgamemusic, true);
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &endgamemusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &endgamemusic, false);
                         }
 						break;
 					case 9:
 						if ( escapemusic )
 						{
-							escapemusic->release();
+							audioReleaseMusic(escapemusic);
 						}
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &escapemusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &escapemusic, true);
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &escapemusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &escapemusic, false);
                         }
 						break;
 					case 10:
 						if ( devilmusic )
 						{
-							devilmusic->release();
+							audioReleaseMusic(devilmusic);
 						}
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &devilmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &devilmusic, true);
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &devilmusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &devilmusic, false);
                         }
 						break;
 					case 11:
 						if ( sanctummusic )
 						{
-							sanctummusic->release();
+							audioReleaseMusic(sanctummusic);
                         }
                         if ( musicPreload )
                         {
-                            fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &sanctummusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &sanctummusic, true);
                         }
                         else
                         {
-                            fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &sanctummusic);
+                            fmod_result = audioLoadMusicFile(musicDir.c_str(), &sanctummusic, false);
                         }
 						break;
 					case 12:
 						if ( gnomishminesmusic )
 						{
-							gnomishminesmusic->release();
+							audioReleaseMusic(gnomishminesmusic);
 						}
 						if ( musicPreload )
 						{
-							fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &gnomishminesmusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &gnomishminesmusic, true);
 						}
 						else
 						{
-							fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &gnomishminesmusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &gnomishminesmusic, false);
 						}
 						break;
 					case 13:
 						if ( greatcastlemusic )
 						{
-							greatcastlemusic->release();
+							audioReleaseMusic(greatcastlemusic);
 						}
 						if ( musicPreload )
 						{
-							fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &greatcastlemusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &greatcastlemusic, true);
 						}
 						else
 						{
-							fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &greatcastlemusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &greatcastlemusic, false);
 						}
 						break;
 					case 14:
 						if ( sokobanmusic )
 						{
-							sokobanmusic->release();
+							audioReleaseMusic(sokobanmusic);
 						}
 						if ( musicPreload )
 						{
-							fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &sokobanmusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &sokobanmusic, true);
 						}
 						else
 						{
-							fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &sokobanmusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &sokobanmusic, false);
 						}
 						break;
 					case 15:
 						if ( caveslairmusic )
 						{
-							caveslairmusic->release();
+							audioReleaseMusic(caveslairmusic);
 						}
 						if ( musicPreload )
 						{
-							fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &caveslairmusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &caveslairmusic, true);
 						}
 						else
 						{
-							fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &caveslairmusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &caveslairmusic, false);
 						}
 						break;
 					case 16:
 						if ( bramscastlemusic )
 						{
-							bramscastlemusic->release();
+							audioReleaseMusic(bramscastlemusic);
 						}
 						if ( musicPreload )
 						{
-							fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &bramscastlemusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &bramscastlemusic, true);
 						}
 						else
 						{
-							fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &bramscastlemusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &bramscastlemusic, false);
 						}
 						break;
 					case 17:
 						if ( hamletmusic )
 						{
-							hamletmusic->release();
+							audioReleaseMusic(hamletmusic);
 						}
 						if ( musicPreload )
 						{
-							fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &hamletmusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &hamletmusic, true);
 						}
 						else
 						{
-							fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &hamletmusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &hamletmusic, false);
 						}
 						break;
 					case 18:
 						if ( tutorialmusic )
 						{
-							tutorialmusic->release();
+							audioReleaseMusic(tutorialmusic);
 						}
 						if ( musicPreload )
 						{
-							fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &tutorialmusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &tutorialmusic, true);
 						}
 						else
 						{
-							fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &tutorialmusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &tutorialmusic, false);
 						}
 						break;
 					case 19:
 						if ( gameovermusic )
 						{
-							gameovermusic->release();
+							audioReleaseMusic(gameovermusic);
 						}
 						if ( musicPreload )
 						{
-							fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_DEFAULT, nullptr, &gameovermusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &gameovermusic, true, true);
 						}
 						else
 						{
-							fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_DEFAULT, nullptr, &gameovermusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &gameovermusic, false, true);
 						}
 						break;
 					case 20:
 						if ( introstorymusic )
 						{
-							introstorymusic->release();
+							audioReleaseMusic(introstorymusic);
 						}
 						if ( musicPreload )
 						{
-							fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_DEFAULT, nullptr, &introstorymusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &introstorymusic, true, true);
 						}
 						else
 						{
-							fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_DEFAULT, nullptr, &introstorymusic);
+							fmod_result = audioLoadMusicFile(musicDir.c_str(), &introstorymusic, false, true);
 						}
 						break;
 					default:
@@ -1776,13 +1817,13 @@ void physfsReloadMusic(bool &introMusicChanged, bool reloadAll) //TODO: This sho
 							if ( index >= 21 + NUMENSEMBLEMUSIC * 0 && index < 21 + NUMENSEMBLEMUSIC * 1 )
 							{
 								fmod_result = ensembleSounds.exploreChannel[c] ? ensembleSounds.exploreChannel[c]->stop() : FMOD_OK;
-								fmod_result = ensembleSounds.exploreSound[c] ? ensembleSounds.exploreSound[c]->release() : FMOD_OK;
+								fmod_result = ensembleSounds.exploreSound[c] ? audioReleaseMusic(ensembleSounds.exploreSound[c]) : FMOD_OK;
 								fmod_result = fmod_system->createSound(musicDir.c_str(), flags, nullptr, &ensembleSounds.exploreSound[c]);
 							}
 							else if ( index >= 21 + NUMENSEMBLEMUSIC * 1 && index < 21 + NUMENSEMBLEMUSIC * 2 )
 							{
 								fmod_result = ensembleSounds.combatChannel[c] ? ensembleSounds.combatChannel[c]->stop() : FMOD_OK;
-								fmod_result = ensembleSounds.combatSound[c] ? ensembleSounds.combatSound[c]->release() : FMOD_OK;
+								fmod_result = ensembleSounds.combatSound[c] ? audioReleaseMusic(ensembleSounds.combatSound[c]) : FMOD_OK;
 								fmod_result = fmod_system->createSound(musicDir.c_str(), flags, nullptr, &ensembleSounds.combatSound[c]);
 							}
 							else if ( index >= 21 + NUMENSEMBLEMUSIC * 2 && index < 21 + NUMENSEMBLEMUSIC * 3 )
@@ -1856,7 +1897,7 @@ void physfsReloadMusic(bool &introMusicChanged, bool reloadAll) //TODO: This sho
 #endif
 						break;
 				}
-				if ( FMODErrorCheck() )
+				if ( audioReloadFailed(fmod_result) )
 				{
 					printlog("[PhysFS]: ERROR: Failed reloading music file \"%s\".", filename.c_str());
 					//TODO: Handle error? Abort? Fling pies at people?
@@ -1867,46 +1908,46 @@ void physfsReloadMusic(bool &introMusicChanged, bool reloadAll) //TODO: This sho
 	}
 
 	int c;
-	FMOD::Sound** music = nullptr;
+	AudioMusicBuffer** music = nullptr;
 
-	if (FMOD_OK != (fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMMINESMUSIC, "music/mines%02d.ogg", minesmusic, reloadAll)) )
+	if (audioReloadFailed(fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMMINESMUSIC, "music/mines%02d.ogg", minesmusic, reloadAll)) )
 	{
 		printlog("[PhysFS]: Failed to reload mines music array.");
 		//TODO: Handle error? Abort? Fling pies at people?
 	}
-	if (FMOD_OK != (fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMSWAMPMUSIC, "music/swamp%02d.ogg", swampmusic, reloadAll)) )
+	if (audioReloadFailed(fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMSWAMPMUSIC, "music/swamp%02d.ogg", swampmusic, reloadAll)) )
 	{
 		printlog("[PhysFS]: Failed to reload swamp music array.");
 	}
-	if (FMOD_OK != (fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMLABYRINTHMUSIC, "music/labyrinth%02d.ogg", labyrinthmusic, reloadAll)) )
+	if (audioReloadFailed(fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMLABYRINTHMUSIC, "music/labyrinth%02d.ogg", labyrinthmusic, reloadAll)) )
 	{
 		printlog("[PhysFS]: Failed to reload labyrinth music array.");
 	}
-	if (FMOD_OK != (fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMRUINSMUSIC, "music/ruins%02d.ogg", ruinsmusic, reloadAll)) )
+	if (audioReloadFailed(fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMRUINSMUSIC, "music/ruins%02d.ogg", ruinsmusic, reloadAll)) )
 	{
 		printlog("[PhysFS]: Failed to reload ruins music array.");
 	}
-	if (FMOD_OK != (fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMUNDERWORLDMUSIC, "music/underworld%02d.ogg", underworldmusic, reloadAll)) )
+	if (audioReloadFailed(fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMUNDERWORLDMUSIC, "music/underworld%02d.ogg", underworldmusic, reloadAll)) )
 	{
 		printlog("[PhysFS]: Failed to reload underworld music array.");
 	}
-	if (FMOD_OK != (fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMHELLMUSIC, "music/hell%02d.ogg", hellmusic, reloadAll)) )
+	if (audioReloadFailed(fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMHELLMUSIC, "music/hell%02d.ogg", hellmusic, reloadAll)) )
 	{
 		printlog("[PhysFS]: Failed to reload hell music array.");
 	}
-	if (FMOD_OK != (fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMMINOTAURMUSIC, "music/minotaur%02d.ogg", minotaurmusic, reloadAll)) )
+	if (audioReloadFailed(fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMMINOTAURMUSIC, "music/minotaur%02d.ogg", minotaurmusic, reloadAll)) )
 	{
 		printlog("[PhysFS]: Failed to reload minotaur music array.");
 	}
-	if (FMOD_OK != (fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMCAVESMUSIC, "music/caves%02d.ogg", cavesmusic, reloadAll)) )
+	if (audioReloadFailed(fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMCAVESMUSIC, "music/caves%02d.ogg", cavesmusic, reloadAll)) )
 	{
 		printlog("[PhysFS]: Failed to reload caves music array.");
 	}
-	if (FMOD_OK != (fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMCITADELMUSIC, "music/citadel%02d.ogg", citadelmusic, reloadAll)) )
+	if (audioReloadFailed(fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMCITADELMUSIC, "music/citadel%02d.ogg", citadelmusic, reloadAll)) )
 	{
 		printlog("[PhysFS]: Failed to reload citadel music array.");
 	}
-	if ( FMOD_OK != (fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMFORTRESSMUSIC, "music/fortress%02d.ogg", fortressmusic, reloadAll)) )
+	if ( audioReloadFailed(fmod_result = physfsReloadMusic_helper_reloadMusicArray(NUMFORTRESSMUSIC, "music/fortress%02d.ogg", fortressmusic, reloadAll)) )
 	{
 		printlog("[PhysFS]: Failed to reload fortress music array.");
 	}
@@ -1933,18 +1974,18 @@ void physfsReloadMusic(bool &introMusicChanged, bool reloadAll) //TODO: This sho
 				music = intromusic;
 				if ( music )
 				{
-					music[c]->release();
+					audioReleaseMusic(music[c]);
 				}
                 if ( musicPreload )
                 {
-                    fmod_result = fmod_system->createSound(musicDir.c_str(), FMOD_2D, nullptr, &music[c]);
+                    fmod_result = audioLoadMusicFile(musicDir.c_str(), &music[c], true);
                 }
                 else
                 {
-                    fmod_result = fmod_system->createStream(musicDir.c_str(), FMOD_2D, nullptr, &music[c]);
+                    fmod_result = audioLoadMusicFile(musicDir.c_str(), &music[c], false);
                 }
                 introChanged = true;
-                if (fmod_result != FMOD_OK)
+                if ( audioReloadFailed(fmod_result) )
                 {
                     printlog("[PhysFS]: ERROR: Failed reloading music file \"%s\".");
                     break; //TODO: Handle the error?
@@ -1963,14 +2004,6 @@ void physfsReloadMusic(bool &introMusicChanged, bool reloadAll) //TODO: This sho
 #endif
 
 	introMusicChanged = introChanged; // use this variable outside of this function to start playing a new fresh list of tracks in the main menu.
-#ifdef USE_OPENAL
-#undef FMOD_System_CreateStream
-#undef FMOD_SOUND
-#undef fmod_system
-#undef FMOD_SOFTWARE
-#undef FMOD_Sound_Release
-#endif
-
 #endif // SOUND
 }
 
@@ -1983,32 +2016,32 @@ void gamemodsUnloadCustomThemeMusic()
 	// free custom music slots, not used by official music assets.
 	if ( gnomishminesmusic )
 	{
-		gnomishminesmusic->release();
+		audioReleaseMusic(gnomishminesmusic);
 		gnomishminesmusic = nullptr;
 	}
 	if ( greatcastlemusic )
 	{
-		greatcastlemusic->release();
+		audioReleaseMusic(greatcastlemusic);
 		greatcastlemusic = nullptr;
 	}
 	if ( sokobanmusic )
 	{
-		sokobanmusic->release();
+		audioReleaseMusic(sokobanmusic);
 		sokobanmusic = nullptr;
 	}
 	if ( caveslairmusic )
 	{
-		caveslairmusic->release();
+		audioReleaseMusic(caveslairmusic);
 		caveslairmusic = nullptr;
 	}
 	if ( bramscastlemusic )
 	{
-		bramscastlemusic->release();
+		audioReleaseMusic(bramscastlemusic);
 		bramscastlemusic = nullptr;
 	}
 	if ( hamletmusic )
 	{
-		hamletmusic->release();
+		audioReleaseMusic(hamletmusic);
 		hamletmusic = nullptr;
 	}
 #ifdef USE_OPENAL

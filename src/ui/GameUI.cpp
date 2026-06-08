@@ -28,6 +28,7 @@
 #include "../colors.hpp"
 #include "../book.hpp"
 #include "../ui/MainMenu.hpp"
+#include "../companions/AIPartyManager.hpp"
 
 #include <assert.h>
 
@@ -2141,7 +2142,12 @@ void updateAllyBarFrame(const int player, Frame* baseFrame, int activeBars, int 
 
 		Uint32 uid = (*it).first;
 		Entity* follower = bPlayerBars ? players[uid]->entity : uidToEntity(uid);
-		if ( (!bPlayerBars && (!follower || followerUids.find(uid) == followerUids.end())) || (bPlayerBars && client_disconnected[uid]) )
+		const bool simulatedPlayerSlot = bPlayerBars && Companions::AIParty::isSimulatedPlayerSlot(uid);
+		if ( bPlayerBars && !follower && simulatedPlayerSlot )
+		{
+			follower = uidToEntity(Companions::AIParty::getSpawnedEntityUidForPlayerSlot(uid));
+		}
+		if ( (!bPlayerBars && (!follower || followerUids.find(uid) == followerUids.end())) || (bPlayerBars && client_disconnected[uid] && !simulatedPlayerSlot) )
 		{
 			if ( !followerBar.expired )
 			{
@@ -4175,7 +4181,8 @@ void updateAllyPlayerFrame(const int player, Frame* baseFrame)
 	static ConsoleVariable<bool> cvar_playerbars("/playerbars", true);
 	static ConsoleVariable<int> cvar_playerbars_debug("/playerbars_debug", -1);
 
-	if ( !players[player]->isLocalPlayer() || !(*cvar_playerbars) )
+	const bool hasSimulatedAIParty = Companions::AIParty::getConfiguredMemberCount() > 0;
+	if ( !players[player]->isLocalPlayer() || (!(*cvar_playerbars) && !hasSimulatedAIParty) )
 	{
 		baseFrame->setDisabled(true);
 		return;
@@ -4239,7 +4246,15 @@ void updateAllyPlayerFrame(const int player, Frame* baseFrame)
 			{
 				continue;
 			}
-			if ( !client_disconnected[i] && players[i]->entity && !splitscreen )
+			const bool simulatedPlayerSlot = Companions::AIParty::isSimulatedPlayerSlot(i);
+			const unsigned int spawnedUid = Companions::AIParty::getSpawnedEntityUidForPlayerSlot(i);
+			Entity* playerBarEntity = players[i] ? players[i]->entity : nullptr;
+			if ( !playerBarEntity && simulatedPlayerSlot )
+			{
+				playerBarEntity = uidToEntity(spawnedUid);
+			}
+			const bool hasSimulatedPlayerBarSource = simulatedPlayerSlot && spawnedUid != 0 && stats[i];
+			if ( (((!client_disconnected[i]) && playerBarEntity) || hasSimulatedPlayerBarSource) && !splitscreen )
 			{
 				auto it = std::find_if(hud_t.playerBars.begin(), hud_t.playerBars.end(),
 					[&i](const std::pair<Uint32, Player::HUD_t::FollowerBar_t>& bar)
@@ -4252,6 +4267,13 @@ void updateAllyPlayerFrame(const int player, Frame* baseFrame)
 					auto& bar = hud_t.playerBars.at(hud_t.playerBars.size() - 1);
 					bar.second.animFadeScroll = 1.0;
 					bar.second.animFadeScrollDummy = 1.0;
+					if ( simulatedPlayerSlot && stats[i] )
+					{
+						printlog("[AIParty] Added HUD player bar for AI slot %d (uid=%u, name='%s').",
+							i,
+							playerBarEntity ? playerBarEntity->getUID() : spawnedUid,
+							stats[i]->name);
+					}
 				}
 			}
 		}
@@ -4262,7 +4284,8 @@ void updateAllyPlayerFrame(const int player, Frame* baseFrame)
 	{
 		int playernum = it->first;
 		if ( playernum >= 0 && playernum < MAXPLAYERS
-			&& client_disconnected[playernum] )
+			&& client_disconnected[playernum]
+			&& !Companions::AIParty::isSimulatedPlayerSlot(playernum) )
 		{
 			it = hud_t.playerBars.erase(it);
 		}
