@@ -155,6 +155,8 @@ Validation:
 
 ### M5 - Consumables and Survival
 
+Status: first pass implemented, build/test passed.
+
 Problem:
 
 Autoplay does not use potions/food/scrolls/tools.
@@ -168,9 +170,10 @@ Implementation:
 
 Validation:
 
-- Build.
-- Add or reuse deterministic wound/hunger dev setup.
-- Confirm consumable use from logs and no inventory crashes.
+- Build passed with Release target.
+- Smoke test passed with `-quickstart=healer -aiparty=healer,warrior -aipartytestenemy -autoplay`.
+- The survival scan ran without crash while dev combat/heal coverage was active.
+- Current limitation: healer support restored HP before potion use was required, so a later deterministic inventory/wound test should force potion/food use and assert `uses survival ...` logs.
 
 ### M6 - Safer Combat and Role-Aware Player Autoplay
 
@@ -233,4 +236,4 @@ Suggested commit prefixes:
 
 ## Immediate Next Task
 
-Implement M5: consumable and survival item use in `AutoplayController`.
+Implement M6: safer role-aware player autoplay combat.

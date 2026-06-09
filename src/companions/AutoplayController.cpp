@@ -55,6 +55,7 @@ namespace
 	constexpr int    kPathFailBackoff     = TICKS_PER_SECOND / 3;
 	constexpr int    kAttackCooldown      = TICKS_PER_SECOND;
 	constexpr int    kEquipScanCooldown   = TICKS_PER_SECOND * 2;
+	constexpr int    kSurvivalScanCooldown = TICKS_PER_SECOND * 3;
 	constexpr int    kSwitchInteractHold  = 1; // one effective toggle; switches flip every selected tick
 	constexpr int    kLadderInteractHold  = 8; // ticks we keep selectedEntity on the ladder
 	constexpr int    kStateAnnounceInterval = 5 * TICKS_PER_SECOND;
@@ -99,6 +100,7 @@ struct BotCtrlState
 	Uint32    nextPathTick         = 0;
 	Uint32    nextAttackTick       = 0;
 	Uint32    nextEquipScanTick    = 0;
+	Uint32    nextSurvivalScanTick = 0;
 	Uint32    nextTargetScanTick   = 0;
 	Uint32    nextExploreScanTick  = 0;
 	Uint32    nextStateAnnounceTick= 0;
@@ -573,6 +575,91 @@ static Item** statSlotForItem(Stat* st, ItemEquippableSlot eslot)
 	}
 }
 
+static bool shouldUseFood(const Item* item)
+{
+	if ( !item ) { return false; }
+	if ( itemCategory(item) != FOOD ) { return false; }
+	if ( item->type == FOOD_TIN ) { return false; }
+	return item->beatitude >= 0;
+}
+
+static Item* findInventoryItem(Stat* st, bool (*predicate)(const Item*))
+{
+	if ( !st || !predicate ) { return nullptr; }
+	for ( node_t* node = st->inventory.first; node != nullptr; node = node->next )
+	{
+		Item* item = static_cast<Item*>(node->element);
+		if ( !item ) { continue; }
+		if ( predicate(item) )
+		{
+			return item;
+		}
+	}
+	return nullptr;
+}
+
+static bool isHealingPotion(const Item* item)
+{
+	return item && item->beatitude >= 0
+		&& (item->type == POTION_HEALING || item->type == POTION_EXTRAHEALING);
+}
+
+static bool isRestoreMagicPotion(const Item* item)
+{
+	return item && item->beatitude >= 0 && item->type == POTION_RESTOREMAGIC;
+}
+
+static bool tryUseSurvivalItem(int playerNum)
+{
+	if ( playerNum < 0 || playerNum >= MAXPLAYERS || !stats[playerNum] || !players[playerNum] )
+	{
+		return false;
+	}
+
+	Stat* st = stats[playerNum];
+	Item* item = nullptr;
+	const Sint32 hpThreshold = std::max<Sint32>(1, st->MAXHP * 45 / 100);
+	const Sint32 mpThreshold = std::max<Sint32>(1, st->MAXMP * 25 / 100);
+
+	if ( st->HP > 0 && st->HP <= hpThreshold )
+	{
+		item = findInventoryItem(st, isHealingPotion);
+		if ( item )
+		{
+			printlog("[Autoplay] Player %d uses survival healing item %s HP=%d/%d.",
+				playerNum, item->getName(), st->HP, st->MAXHP);
+			useItem(item, playerNum, players[playerNum]->entity, false, false);
+			return true;
+		}
+	}
+
+	if ( st->MAXMP > 0 && st->MP <= mpThreshold )
+	{
+		item = findInventoryItem(st, isRestoreMagicPotion);
+		if ( item )
+		{
+			printlog("[Autoplay] Player %d uses survival magic item %s MP=%d/%d.",
+				playerNum, item->getName(), st->MP, st->MAXMP);
+			useItem(item, playerNum, players[playerNum]->entity, false, false);
+			return true;
+		}
+	}
+
+	if ( st->HUNGER > 0 && st->HUNGER < 300 )
+	{
+		item = findInventoryItem(st, shouldUseFood);
+		if ( item )
+		{
+			printlog("[Autoplay] Player %d eats survival food %s hunger=%d.",
+				playerNum, item->getName(), st->HUNGER);
+			useItem(item, playerNum, players[playerNum]->entity, false, false);
+			return true;
+		}
+	}
+
+	return false;
+}
+
 // Try to equip any inventory item that is a straight upgrade for player `playerNum`.
 static void tryAutoEquip(int playerNum)
 {
@@ -816,6 +903,7 @@ void setEnabled(int playerNum, bool enabled, bool announce)
 		bot.state             = BotState::Idle;
 		bot.targetUid         = 0;
 		bot.nextTargetScanTick = 0;
+		bot.nextSurvivalScanTick = 0;
 		bot.recoveryUntil     = 0;
 		bot.combatAvoidUntil  = 0;
 		bot.progressAvoidUntil = 0;
@@ -862,6 +950,7 @@ void onLevelChange()
 		bot.targetTileY       = -1;
 		bot.nextPathTick      = 0;
 		bot.nextTargetScanTick= 0;
+		bot.nextSurvivalScanTick = 0;
 		bot.recoveryUntil     = 0;
 		bot.combatAvoidUntil  = 0;
 		bot.progressAvoidUntil = 0;
@@ -904,6 +993,13 @@ bool update(Entity& self, int playerNum)
 	{
 		bot.recoveryUntil = 0;
 		resetStuckTracking(self, bot);
+	}
+
+	// --- Periodic survival item use from inventory ---
+	if ( ticks >= bot.nextSurvivalScanTick )
+	{
+		tryUseSurvivalItem(playerNum);
+		bot.nextSurvivalScanTick = ticks + kSurvivalScanCooldown;
 	}
 
 	// --- Periodic auto-equip from inventory ---
