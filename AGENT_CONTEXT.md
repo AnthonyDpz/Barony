@@ -7,6 +7,7 @@
 - Le bruit de log `seeking ladder` a ete retire apres validation.
 - M2 autoplay implemente : detection de blocage par echantillonnage de position, recovery court, refresh de path et skip temporaire des cibles item/porte/switch bloquees. Build Release OK et smoke test `-autoplay` OK.
 - M3 autoplay implemente en premiere passe : carte de tuiles visitees, recherche de frontiere locale sur niveaux non-start, cooldown temporaire combat/progression quand une cible bloque, et logs `exploring frontier tile ...`. Build Release OK et smoke test `-autoplay` OK.
+- M4 autoplay implemente en premiere passe : scoring auto-equip pondere par classe/categorie/slot, logs `auto-equipping ... score=... previous=... class=...`. Build Release OK et smoke test `-autoplay` OK.
 
 ## Changements effectues
 

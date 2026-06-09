@@ -489,12 +489,69 @@ static bool updateStuckTracking(int playerNum, Entity& self, BotCtrlState& bot, 
 // Item auto-equip
 // ---------------------------------------------------------------------------
 
-// Score heuristic: higher = better. Cursed items get a heavy penalty.
-static int itemScore(const Item* item)
+static bool classPrefersMelee(int playerClass)
+{
+	return playerClass == CLASS_BARBARIAN
+		|| playerClass == CLASS_WARRIOR
+		|| playerClass == CLASS_MONK
+		|| playerClass == CLASS_PUNISHER;
+}
+
+static bool classPrefersSupport(int playerClass)
+{
+	return playerClass == CLASS_HEALER
+		|| playerClass == CLASS_CLERIC
+		|| playerClass == CLASS_PALADIN;
+}
+
+static bool classPrefersRangeOrMagic(int playerClass)
+{
+	return playerClass == CLASS_WIZARD
+		|| playerClass == CLASS_ARCANIST
+		|| playerClass == CLASS_CONJURER
+		|| playerClass == CLASS_MESMER
+		|| playerClass == CLASS_SHAMAN
+		|| playerClass == CLASS_HUNTER
+		|| playerClass == CLASS_MACHINIST;
+}
+
+// Score heuristic: higher = better. It is intentionally conservative and only
+// uses stable item metadata available here.
+static int itemScore(const Item* item, int playerClass)
 {
 	if ( !item ) { return -999; }
-	int score = static_cast<int>(item->status) * 10 + item->beatitude * 5;
+	const Category cat = itemCategory(item);
+	const ItemEquippableSlot eslot = items[item->type].item_slot;
+
+	int score = static_cast<int>(item->status) * 20 + item->beatitude * 8;
 	if ( item->beatitude < 0 ) { score -= 50; }
+
+	if ( cat == AMULET || cat == RING )
+	{
+		score += 8;
+	}
+	else if ( cat == ARMOR )
+	{
+		score += classPrefersRangeOrMagic(playerClass) ? 4 : 10;
+	}
+	else if ( cat == MAGICSTAFF )
+	{
+		score += classPrefersRangeOrMagic(playerClass) || classPrefersSupport(playerClass) ? 14 : 3;
+	}
+	else if ( cat == WEAPON )
+	{
+		score += classPrefersMelee(playerClass) ? 16 : 8;
+	}
+
+	if ( eslot == ItemEquippableSlot::EQUIPPABLE_IN_SLOT_SHIELD )
+	{
+		score += classPrefersMelee(playerClass) || classPrefersSupport(playerClass) ? 12 : -4;
+	}
+	else if ( eslot == ItemEquippableSlot::EQUIPPABLE_IN_SLOT_WEAPON )
+	{
+		score += classPrefersMelee(playerClass) ? 8 : 4;
+	}
+
 	return score;
 }
 
@@ -521,6 +578,7 @@ static void tryAutoEquip(int playerNum)
 {
 	if ( !stats[playerNum] ) { return; }
 	Stat* st = stats[playerNum];
+	const int playerClass = (playerNum >= 0 && playerNum < MAXPLAYERS) ? client_classes[playerNum] : CLASS_BARBARIAN;
 
 	for ( node_t* node = st->inventory.first; node != nullptr; node = node->next )
 	{
@@ -542,10 +600,18 @@ static void tryAutoEquip(int playerNum)
 		Item** slotPtr = statSlotForItem(st, eslot);
 		if ( !slotPtr ) { continue; }
 
-		// Equip if slot is empty or candidate scores higher
-		if ( !(*slotPtr) || itemScore(item) > itemScore(*slotPtr) )
+		const int candidateScore = itemScore(item, playerClass);
+		const int currentScore = itemScore(*slotPtr, playerClass);
+
+		// Equip if slot is empty or candidate scores higher for this class.
+		if ( !(*slotPtr) || candidateScore > currentScore )
 		{
-			printlog("[Autoplay] Player %d auto-equipping %s.", playerNum, item->getName());
+			printlog("[Autoplay] Player %d auto-equipping %s score=%d previous=%d class=%d.",
+				playerNum,
+				item->getName(),
+				candidateScore,
+				currentScore,
+				playerClass);
 			useItem(item, playerNum,
 				(players[playerNum] ? players[playerNum]->entity : nullptr),
 				false, false);

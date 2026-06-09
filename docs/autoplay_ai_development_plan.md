@@ -131,6 +131,8 @@ Validation:
 
 ### M4 - Class/Race-Aware Equipment Scoring
 
+Status: first pass implemented, build/test passed.
+
 Problem:
 
 Current auto-equip score only uses status and beatitude.
@@ -146,9 +148,10 @@ Implementation:
 
 Validation:
 
-- Build.
-- Use deterministic inventory/dev setup if available, or add a dev test flag later.
-- Confirm logs show why an upgrade was equipped or skipped.
+- Build passed with Release target.
+- Smoke test passed with `-quickstart=healer -aiparty=healer,warrior -autoplay`.
+- Confirmed auto-equip log includes candidate score, previous score, and class id.
+- Current limitation: scoring is class/category/slot aware, not full item-stat aware. It does not yet evaluate exact weapon damage, AC, ranged weapon type, race synergies, or unidentified risk beyond cursed/broken filters.
 
 ### M5 - Consumables and Survival
 
@@ -230,4 +233,4 @@ Suggested commit prefixes:
 
 ## Immediate Next Task
 
-Implement M4: class/race-aware equipment scoring in `AutoplayController`.
+Implement M5: consumable and survival item use in `AutoplayController`.
