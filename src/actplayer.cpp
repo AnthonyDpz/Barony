@@ -6155,6 +6155,15 @@ void actPlayer(Entity* my)
 	{
 		Companions::spawnStartingCompanionsForPlayer(PLAYER_NUM);
 	}
+
+	// For simulated AI party slots, keep players[slot]->entity in sync so that
+	// Entity::attack() can safely dereference it (the normal assignment only
+	// happens inside the isLocalPlayer() block which never runs for AI slots).
+	if ( Companions::AIParty::isSimulatedPlayerSlot(PLAYER_NUM) )
+	{
+		players[PLAYER_NUM]->entity = my;
+	}
+
 	Companions::AIParty::updatePlayerController(*my);
 
 	// --- Autoplay toggle (F9) and update ---

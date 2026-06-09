@@ -10,6 +10,7 @@
 #include "../net.hpp"
 #include "../paths.hpp"
 #include "../player.hpp"
+#include "../items.hpp"
 #include "../stat.hpp"
 
 #include <algorithm>
@@ -623,21 +624,39 @@ namespace
 		}
 		if ( ticks >= state.nextAttackTick && aiEntity.skill[9] == 0 )
 		{
+			const int attackPose = 1 + (playerSlot % 3);
+			const int charge = Stat::getMaxAttackCharge(stats[playerSlot]);
+
 			if ( isRanged )
 			{
-				state.nextAttackTick = ticks + attackCooldown;
-				applyRangedPrototypeHit(playerSlot, aiEntity, *target, targetDistance);
+				// Use native ranged attack (bow/arrow) if the slot has a ranged weapon.
+				// players[playerSlot]->entity is kept in sync with the AI entity at the
+				// top of actPlayer(), which allows Entity::attack() to dereference it safely.
+				const bool hasRangedWeapon = stats[playerSlot]->weapon
+					&& isRangedWeapon(*stats[playerSlot]->weapon);
+				if ( hasRangedWeapon )
+				{
+					aiEntity.attack(attackPose, charge, nullptr); // nullptr = no melee target; bow fires in yaw direction
+					target->monsterAcquireAttackTarget(aiEntity, MONSTER_STATE_PATH, true);
+					state.nextAttackTick = ticks + attackCooldown;
+					printlog("[AIParty] AI player slot %d ranged fires at target uid=%u dist=%.1f.",
+						playerSlot, target->getUID(), targetDistance);
+				}
+				else
+				{
+					// Fallback: no bow equipped — use prototype direct damage.
+					state.nextAttackTick = ticks + attackCooldown;
+					applyRangedPrototypeHit(playerSlot, aiEntity, *target, targetDistance);
+				}
 				return true;
 			}
 
-			const int attackPose = 1 + (playerSlot % 3);
-			const int charge = Stat::getMaxAttackCharge(stats[playerSlot]);
 			aiEntity.attack(attackPose, charge, target);
 			target->monsterAcquireAttackTarget(aiEntity, isFighter ? MONSTER_STATE_ATTACK : MONSTER_STATE_PATH, true);
 			state.nextAttackTick = ticks + attackCooldown;
 			printlog("[AIParty] AI player slot %d%s attacks target uid=%u at distance %.1f.",
 				playerSlot,
-				isFighter ? " fighter" : (isRanged ? " ranged" : ""),
+				isFighter ? " fighter" : "",
 				target->getUID(),
 				targetDistance);
 		}

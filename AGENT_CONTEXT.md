@@ -1,5 +1,14 @@
 # AGENT_CONTEXT
 
+## Note recente - M7 ranged natif
+
+- **Crash root cause trouve** : `players[PLAYER_NUM]->entity = my` n'est assigne que dans le bloc `isLocalPlayer()` (actplayer.cpp ~9627). Pour les slots IA (`isSimulatedPlayerSlot`), ce pointeur restait null. `Entity::attack()` le dereference immediatement → access violation.
+- **Fix** : ajout de `if (isSimulatedPlayerSlot(PLAYER_NUM)) { players[PLAYER_NUM]->entity = my; }` juste avant `updatePlayerController()` dans `actPlayer()`.
+- **M7 implemente** : `applyRangedPrototypeHit` remplace par `aiEntity.attack(pose, charge, nullptr)` quand un arc/arbalete est equipe. L'IA tire une vraie fleche dans la direction du yaw. Fallback sur le prototype si pas d'arme a distance equipee.
+- Includes : ajout de `"../items.hpp"` dans `AIPartyController.cpp` pour `isRangedWeapon()`.
+- Build Windows requis pour valider (cmake + test `-aiparty=healer,hunter -aipartytestenemy`).
+- Push git depuis Windows requis (index.lock detenu par le process Windows).
+
 ## Note recente - autoplay portes
 
 - L'autoplay a ete etendu apres validation initiale : priorite effective `combat > switches > portes deverrouillees proches > loot > sortie`.
@@ -96,7 +105,7 @@
 - Je n'ai pas ouvert manuellement l'onglet de sorts pendant le test ; la validation est donc compilation + entree en jeu, pas une verification exhaustive de chaque icone dans l'UI.
 - Les sorts donnes sont les sorts apprenables par grimoire. Hypothese : c'est le sens voulu de "tous les sorts du jeu".
 - Les sorts IA compagnons existent mais leur logique d'action reste incomplete : ils suivent et attaquent en version simple, mais ne jouent pas encore toutes les decisions de classe.
-- L'attaque ranged actuelle est un degat direct de prototype (`kRangedPrototypeDamage`) et pas encore un vrai projectile/arc. L'appel direct a `Entity::attack()` en mode ranged a provoque une violation d'acces pendant les tests, donc il reste a investiguer avant de brancher le systeme natif.
+- L'attaque ranged utilise maintenant `Entity::attack()` natif avec un vrai arc quand le slot IA a un arc equipe (M7). Le prototype `applyRangedPrototypeHit` reste en fallback si pas d'arme a distance equipee. Build + test Windows requis pour confirmer aucun crash.
 - L'autoplay est une base fonctionnelle, pas une IA de run complete : il sait quitter `start.lmp`, chercher monstres/objets, auto-equiper une upgrade simple et reset sa navigation au changement de niveau. Il lui manque encore une exploration de salles robuste, l'ouverture proactive des portes, l'usage de consommables et une evaluation d'equipement par classe/race plus fine.
 
 ## Tests a effectuer (build Windows)
@@ -110,9 +119,9 @@
 
 ## Reste a faire
 
-- Build + test manuel du mode autoplay decrit ci-dessus.
+- **M7 en attente de build/test Windows** : `cmake --build C:\GitHub\Barony\build --config Release --target barony -- /m:2`, puis `-aiparty=healer,hunter -aipartytestenemy`, confirmer logs `AI player slot 2 ranged fires` et fleches visibles, aucun crash.
+- **Push git depuis Windows** : `git -C C:\GitHub\Barony push origin dev_feature_multi` (le commit M7 est en attente — index.lock detenu par Windows, faire le commit+push ensemble depuis le terminal Windows).
 - Affiner la navigation autoplay : le bot peut se bloquer sur des couloirs etroits ; ajouter une detection de blocage + tentative de deblocage (rotation + re-path).
-- Remplacer l'attaque ranged prototype par un vrai projectile une fois le crash `Entity::attack()` sur slot IA compris.
 - Verifier visuellement l'onglet des sorts du sorcier dans une session de jeu interactive.
 - Continuer `dev_feature_multi` :
   - sauvegarde/reprise et transitions de niveau pour les IA compagnons ;
