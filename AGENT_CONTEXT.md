@@ -5,6 +5,7 @@
 - L'autoplay a ete etendu apres validation initiale : priorite effective `combat > switches > portes deverrouillees proches > loot > sortie`.
 - Test Windows OK : `-quickstart=healer -aiparty=healer,warrior -autoplay` active le switch de `start.lmp`, ouvre une porte proche (`opens door uid=121`), declenche la trappe, genere le niveau 1 et respawn les slots IA.
 - Le bruit de log `seeking ladder` a ete retire apres validation.
+- M2 autoplay implemente : detection de blocage par echantillonnage de position, recovery court, refresh de path et skip temporaire des cibles item/porte/switch bloquees. Build Release OK et smoke test `-autoplay` OK.
 
 ## Changements effectues
 

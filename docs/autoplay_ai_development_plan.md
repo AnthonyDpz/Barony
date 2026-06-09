@@ -77,6 +77,8 @@ Validation:
 
 ### M2 - Autoplay Stuck Detection and Recovery
 
+Status: implemented, build/test passed.
+
 Problem:
 
 The bot can keep pushing into tight geometry or stale path nodes.
@@ -93,9 +95,9 @@ Implementation:
 
 Validation:
 
-- Build.
-- Run first-level autoplay test.
-- Run a dungeon-level autoplay test for at least 90 seconds and confirm no crash and stuck recovery logs only when needed.
+- Build passed with Release target.
+- First-level autoplay test passed after M2: switch, door, trapdoor, dungeon level 1, and AI respawn markers still appear.
+- A longer run after first M2 implementation confirmed stuck recovery logs on a generated level; repeated immediate reacquisition was reduced by extending the temporary target skip window.
 
 ### M3 - Room and Frontier Exploration
 
@@ -224,5 +226,4 @@ Suggested commit prefixes:
 
 ## Immediate Next Task
 
-Implement M2: stuck detection and recovery in `AutoplayController`.
-
+Implement M3: room/frontier exploration and smarter exit timing in `AutoplayController`.

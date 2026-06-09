@@ -56,6 +56,13 @@ namespace
 	constexpr int    kLadderInteractHold  = 8; // ticks we keep selectedEntity on the ladder
 	constexpr int    kStateAnnounceInterval = 5 * TICKS_PER_SECOND;
 	constexpr int    kIdleScanCooldown    = TICKS_PER_SECOND / 2;
+	constexpr int    kStuckSampleTicks    = TICKS_PER_SECOND;
+	constexpr int    kStuckSamplesToRecover = 3;
+	constexpr int    kRecoveryTicks       = TICKS_PER_SECOND / 2;
+	constexpr int    kSkipTargetTicks     = TICKS_PER_SECOND * 30;
+	constexpr real_t kStuckMinMove        = 3.0;
+	constexpr real_t kStuckMinTargetDistance = 32.0;
+	constexpr real_t kRecoveryDistance    = 32.0;
 }
 
 // ---------------------------------------------------------------------------
@@ -85,8 +92,18 @@ struct BotCtrlState
 	Uint32    nextEquipScanTick    = 0;
 	Uint32    nextTargetScanTick   = 0;
 	Uint32    nextStateAnnounceTick= 0;
+	Uint32    nextStuckSampleTick  = 0;
+	Uint32    recoveryUntil        = 0;
+	Uint32    skippedTargetUid     = 0;
+	Uint32    skippedTargetUntil   = 0;
 	Uint32    interactHoldEnd      = 0;
+	BotState  skippedTargetState   = BotState::Idle;
+	real_t    lastSampleX          = 0.0;
+	real_t    lastSampleY          = 0.0;
+	real_t    recoveryX            = 0.0;
+	real_t    recoveryY            = 0.0;
 	int       pathFailCount        = 0;
+	int       stuckSamples         = 0;
 	bool      switchAlreadyUsed[256] = {};  // uid % 256 bloom filter
 };
 
@@ -95,6 +112,9 @@ static BotCtrlState g_bots[MAXPLAYERS];
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+static const char* stateName(BotState s);
+static void setState(int playerNum, BotCtrlState& bot, BotState next);
+
 static real_t dist2(real_t ax, real_t ay, real_t bx, real_t by)
 {
 	const real_t dx = ax - bx;
@@ -119,6 +139,21 @@ static void clearPath(Entity& e)
 		free(e.path);
 		e.path = nullptr;
 	}
+}
+
+static void resetStuckTracking(Entity& self, BotCtrlState& bot)
+{
+	bot.nextStuckSampleTick = ticks + kStuckSampleTicks;
+	bot.lastSampleX = self.x;
+	bot.lastSampleY = self.y;
+	bot.stuckSamples = 0;
+}
+
+static bool isSkippedTarget(const BotCtrlState& bot, const Entity* e, BotState state)
+{
+	if ( !e ) { return false; }
+	if ( ticks >= bot.skippedTargetUntil ) { return false; }
+	return bot.skippedTargetUid == e->getUID() && bot.skippedTargetState == state;
 }
 
 static void dampVel(Entity& e)
@@ -229,6 +264,62 @@ static real_t approachPoint(Entity& self, BotCtrlState& bot, real_t tx, real_t t
 	return d;
 }
 
+static bool updateStuckTracking(int playerNum, Entity& self, BotCtrlState& bot, BotState state, Entity& target, real_t targetDistance)
+{
+	if ( targetDistance <= kStuckMinTargetDistance )
+	{
+		resetStuckTracking(self, bot);
+		return false;
+	}
+	if ( ticks < bot.nextStuckSampleTick )
+	{
+		return false;
+	}
+
+	const real_t moved = dist2(self.x, self.y, bot.lastSampleX, bot.lastSampleY);
+	bot.lastSampleX = self.x;
+	bot.lastSampleY = self.y;
+	bot.nextStuckSampleTick = ticks + kStuckSampleTicks;
+
+	if ( moved >= kStuckMinMove )
+	{
+		bot.stuckSamples = 0;
+		return false;
+	}
+
+	++bot.stuckSamples;
+	if ( bot.stuckSamples < kStuckSamplesToRecover )
+	{
+		return false;
+	}
+
+	clearPath(self);
+	bot.targetTileX = -1;
+	bot.targetTileY = -1;
+	bot.nextPathTick = 0;
+	bot.recoveryUntil = ticks + kRecoveryTicks;
+	bot.recoveryX = self.x + cos(atan2(self.y - target.y, self.x - target.x)) * kRecoveryDistance;
+	bot.recoveryY = self.y + sin(atan2(self.y - target.y, self.x - target.x)) * kRecoveryDistance;
+	bot.stuckSamples = 0;
+
+	if ( state == BotState::SeekItem || state == BotState::SeekDoor || state == BotState::SeekSwitch )
+	{
+		bot.skippedTargetUid = target.getUID();
+		bot.skippedTargetState = state;
+		bot.skippedTargetUntil = ticks + kSkipTargetTicks;
+		bot.targetUid = 0;
+		setState(playerNum, bot, BotState::Idle);
+	}
+
+	printlog("[Autoplay] Player %d recovered from stuck state=%s target=%u dist=%.1f moved=%.1f.",
+		playerNum,
+		stateName(state),
+		target.getUID(),
+		targetDistance,
+		moved);
+	return true;
+}
+
 // ---------------------------------------------------------------------------
 // Item auto-equip
 // ---------------------------------------------------------------------------
@@ -327,7 +418,7 @@ static Entity* findNearestMonster(Entity& self, real_t radius)
 	return best;
 }
 
-static Entity* findNearestItem(Entity& self, real_t radius)
+static Entity* findNearestItem(Entity& self, BotCtrlState& bot, real_t radius)
 {
 	if ( !map.entities ) { return nullptr; }
 	Entity* best = nullptr;
@@ -336,6 +427,7 @@ static Entity* findNearestItem(Entity& self, real_t radius)
 	{
 		Entity* e = static_cast<Entity*>(n->element);
 		if ( !e || e->behavior != &actItem ) { continue; }
+		if ( isSkippedTarget(bot, e, BotState::SeekItem) ) { continue; }
 		const real_t d = dist2(self.x, self.y, e->x, e->y);
 		if ( d < bestDist )
 		{
@@ -362,6 +454,7 @@ static Entity* findNearestSwitch(Entity& self, BotCtrlState& bot, real_t radius)
 		// Bloom filter: skip if we already used this switch
 		const int bloomIdx = static_cast<int>(e->getUID() % 256);
 		if ( bot.switchAlreadyUsed[bloomIdx] ) { continue; }
+		if ( isSkippedTarget(bot, e, BotState::SeekSwitch) ) { continue; }
 		const real_t d = dist2(self.x, self.y, e->x, e->y);
 		if ( d < bestDist )
 		{
@@ -381,7 +474,7 @@ static bool isClosedUnlockedDoor(Entity* e)
 	return true;
 }
 
-static Entity* findNearestClosedDoor(Entity& self, real_t radius)
+static Entity* findNearestClosedDoor(Entity& self, BotCtrlState& bot, real_t radius)
 {
 	if ( !map.entities ) { return nullptr; }
 	Entity* best = nullptr;
@@ -390,6 +483,7 @@ static Entity* findNearestClosedDoor(Entity& self, real_t radius)
 	{
 		Entity* e = static_cast<Entity*>(n->element);
 		if ( !isClosedUnlockedDoor(e) ) { continue; }
+		if ( isSkippedTarget(bot, e, BotState::SeekDoor) ) { continue; }
 		const real_t d = dist2(self.x, self.y, e->x, e->y);
 		if ( d < bestDist )
 		{
@@ -486,6 +580,10 @@ void setEnabled(int playerNum, bool enabled, bool announce)
 		bot.state             = BotState::Idle;
 		bot.targetUid         = 0;
 		bot.nextTargetScanTick = 0;
+		bot.recoveryUntil     = 0;
+		bot.skippedTargetUid  = 0;
+		bot.skippedTargetUntil = 0;
+		bot.stuckSamples      = 0;
 		printlog("[Autoplay] Autoplay ENABLED for player %d.", playerNum);
 		if ( announce )
 		{
@@ -521,6 +619,10 @@ void onLevelChange()
 		bot.targetTileY       = -1;
 		bot.nextPathTick      = 0;
 		bot.nextTargetScanTick= 0;
+		bot.recoveryUntil     = 0;
+		bot.skippedTargetUid  = 0;
+		bot.skippedTargetUntil= 0;
+		bot.stuckSamples      = 0;
 		bot.interactHoldEnd   = 0;
 		memset(bot.switchAlreadyUsed, 0, sizeof(bot.switchAlreadyUsed));
 		printlog("[Autoplay] Level changed - reset navigation state for player %d.", p);
@@ -539,6 +641,18 @@ bool update(Entity& self, int playerNum)
 	if ( multiplayer != SINGLE || !players[playerNum] ) { return false; }
 	if ( !stats[playerNum] || stats[playerNum]->HP <= 0 ) { return false; }
 	if ( !self.isMobile() || gamePaused ) { return false; }
+
+	if ( bot.recoveryUntil > ticks )
+	{
+		moveToward(self, bot.recoveryX, bot.recoveryY);
+		applyMove(self);
+		return true;
+	}
+	else if ( bot.recoveryUntil != 0 )
+	{
+		bot.recoveryUntil = 0;
+		resetStuckTracking(self, bot);
+	}
 
 	// --- Periodic auto-equip from inventory ---
 	if ( ticks >= bot.nextEquipScanTick )
@@ -602,7 +716,7 @@ bool update(Entity& self, int playerNum)
 		bot.nextTargetScanTick = ticks + kIdleScanCooldown;
 	}
 	const bool progressTargetAvailable = doScan
-		&& (findNearestSwitch(self, bot, kSearchRadius) || findNearestClosedDoor(self, kDoorSearchRadius));
+		&& (findNearestSwitch(self, bot, kSearchRadius) || findNearestClosedDoor(self, bot, kDoorSearchRadius));
 
 	// --- Validate current target ---
 	{
@@ -633,6 +747,7 @@ bool update(Entity& self, int playerNum)
 			{
 				bot.targetUid = monster->getUID();
 				clearPath(self);
+				resetStuckTracking(self, bot);
 			}
 			setState(playerNum, bot, BotState::SeekMonster);
 		}
@@ -649,6 +764,10 @@ bool update(Entity& self, int playerNum)
 		if ( monster )
 		{
 			real_t d = approachPoint(self, bot, monster->x, monster->y);
+			if ( updateStuckTracking(playerNum, self, bot, BotState::SeekMonster, *monster, d) )
+			{
+				return true;
+			}
 			self.yaw = atan2(monster->y - self.y, monster->x - self.x);
 			if ( d <= kAttackRange && ticks >= bot.nextAttackTick && self.skill[9] == 0 )
 			{
@@ -679,6 +798,7 @@ bool update(Entity& self, int playerNum)
 			{
 				bot.targetUid = sw->getUID();
 				clearPath(self);
+				resetStuckTracking(self, bot);
 			}
 			setState(playerNum, bot, BotState::SeekSwitch);
 		}
@@ -712,6 +832,10 @@ bool update(Entity& self, int playerNum)
 		else
 		{
 			real_t d = approachPoint(self, bot, sw->x, sw->y);
+			if ( updateStuckTracking(playerNum, self, bot, BotState::SeekSwitch, *sw, d) )
+			{
+				return true;
+			}
 			if ( d <= kInteractRange )
 			{
 				printlog("[Autoplay] Player %d triggering switch uid=%u.", playerNum, sw->getUID());
@@ -730,13 +854,14 @@ bool update(Entity& self, int playerNum)
 	// =======================================================================
 	if ( doScan || bot.state == BotState::SeekDoor )
 	{
-		Entity* door = findNearestClosedDoor(self, kDoorSearchRadius);
+		Entity* door = findNearestClosedDoor(self, bot, kDoorSearchRadius);
 		if ( door )
 		{
 			if ( bot.targetUid != door->getUID() )
 			{
 				bot.targetUid = door->getUID();
 				clearPath(self);
+				resetStuckTracking(self, bot);
 			}
 			setState(playerNum, bot, BotState::SeekDoor);
 		}
@@ -753,6 +878,10 @@ bool update(Entity& self, int playerNum)
 		if ( isClosedUnlockedDoor(door) )
 		{
 			real_t d = approachPoint(self, bot, door->x, door->y);
+			if ( updateStuckTracking(playerNum, self, bot, BotState::SeekDoor, *door, d) )
+			{
+				return true;
+			}
 			if ( d <= kInteractRange )
 			{
 				openUnlockedDoor(self, *door);
@@ -776,13 +905,14 @@ bool update(Entity& self, int playerNum)
 	// =======================================================================
 	if ( doScan || bot.state == BotState::SeekItem )
 	{
-		Entity* groundItem = progressTargetAvailable ? nullptr : findNearestItem(self, kSearchRadius);
+		Entity* groundItem = progressTargetAvailable ? nullptr : findNearestItem(self, bot, kSearchRadius);
 		if ( groundItem )
 		{
 			if ( bot.targetUid != groundItem->getUID() )
 			{
 				bot.targetUid = groundItem->getUID();
 				clearPath(self);
+				resetStuckTracking(self, bot);
 			}
 			setState(playerNum, bot, BotState::SeekItem);
 		}
@@ -799,6 +929,10 @@ bool update(Entity& self, int playerNum)
 		if ( groundItem && groundItem->behavior == &actItem )
 		{
 			real_t d = approachPoint(self, bot, groundItem->x, groundItem->y);
+			if ( updateStuckTracking(playerNum, self, bot, BotState::SeekItem, *groundItem, d) )
+			{
+				return true;
+			}
 			if ( d <= kInteractRange )
 			{
 				selectedEntity[playerNum] = groundItem;
@@ -827,6 +961,7 @@ bool update(Entity& self, int playerNum)
 			{
 				bot.targetUid = ladder->getUID();
 				clearPath(self);
+				resetStuckTracking(self, bot);
 			}
 			setState(playerNum, bot, BotState::SeekLadder);
 		}
@@ -855,6 +990,10 @@ bool update(Entity& self, int playerNum)
 			return true;
 		}
 		real_t d = approachPoint(self, bot, ladder->x, ladder->y);
+		if ( updateStuckTracking(playerNum, self, bot, BotState::SeekLadder, *ladder, d) )
+		{
+			return true;
+		}
 		if ( d <= kLadderInteractRange )
 		{
 			printlog("[Autoplay] Player %d triggering ladder uid=%u.", playerNum, ladder->getUID());
