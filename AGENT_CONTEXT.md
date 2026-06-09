@@ -6,6 +6,7 @@
 - Test Windows OK : `-quickstart=healer -aiparty=healer,warrior -autoplay` active le switch de `start.lmp`, ouvre une porte proche (`opens door uid=121`), declenche la trappe, genere le niveau 1 et respawn les slots IA.
 - Le bruit de log `seeking ladder` a ete retire apres validation.
 - M2 autoplay implemente : detection de blocage par echantillonnage de position, recovery court, refresh de path et skip temporaire des cibles item/porte/switch bloquees. Build Release OK et smoke test `-autoplay` OK.
+- M3 autoplay implemente en premiere passe : carte de tuiles visitees, recherche de frontiere locale sur niveaux non-start, cooldown temporaire combat/progression quand une cible bloque, et logs `exploring frontier tile ...`. Build Release OK et smoke test `-autoplay` OK.
 
 ## Changements effectues
 

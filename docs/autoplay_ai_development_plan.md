@@ -101,6 +101,8 @@ Validation:
 
 ### M3 - Room and Frontier Exploration
 
+Status: first pass implemented, build/test passed.
+
 Problem:
 
 The bot currently moves to known objectives and exits too early. It does not deliberately explore unknown floor space.
@@ -121,9 +123,11 @@ Implementation:
 
 Validation:
 
-- Build.
+- Build passed with Release target.
 - Run `-quickstart=healer -aiparty=healer,warrior -autoplay` into dungeon level 1.
-- Confirm logs show exploration/frontier targets before exit use on generated floors.
+- Confirmed first-level progression still works.
+- Confirmed generated floor logs include `exploring frontier tile ...`.
+- Current limitation: frontier selection is local and can retry the same frontier after other priorities interrupt it. Later passes should add per-frontier cooldown and broader room graph exploration.
 
 ### M4 - Class/Race-Aware Equipment Scoring
 
@@ -226,4 +230,4 @@ Suggested commit prefixes:
 
 ## Immediate Next Task
 
-Implement M3: room/frontier exploration and smarter exit timing in `AutoplayController`.
+Implement M4: class/race-aware equipment scoring in `AutoplayController`.

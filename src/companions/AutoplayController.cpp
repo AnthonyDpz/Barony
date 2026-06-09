@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <vector>
 
 // selectedEntity is declared in player.hpp (already included above)
 // inrange is declared in game.hpp (already included above)
@@ -41,6 +43,7 @@ namespace
 	constexpr real_t kMonsterSearchRadius = 192.0;
 	constexpr real_t kDoorSearchRadius    = 256.0;
 	constexpr real_t kLadderSearchRadius  = 4096.0; // look across the level for the exit
+	constexpr real_t kExploreArriveRange  = 18.0;
 	constexpr real_t kInteractRange       = TOUCHRANGE - 2.0; // get this close before triggering
 	constexpr real_t kLadderInteractRange = 72.0;
 	constexpr real_t kAttackRange         = 28.0;
@@ -60,6 +63,11 @@ namespace
 	constexpr int    kStuckSamplesToRecover = 3;
 	constexpr int    kRecoveryTicks       = TICKS_PER_SECOND / 2;
 	constexpr int    kSkipTargetTicks     = TICKS_PER_SECOND * 30;
+	constexpr int    kCombatAvoidTicks    = TICKS_PER_SECOND * 20;
+	constexpr int    kProgressAvoidTicks  = TICKS_PER_SECOND * 20;
+	constexpr int    kExploreScanCooldown = TICKS_PER_SECOND / 2;
+	constexpr int    kExploreSearchTiles  = 14;
+	constexpr int    kVisitedMarkRadius   = 1;
 	constexpr real_t kStuckMinMove        = 3.0;
 	constexpr real_t kStuckMinTargetDistance = 32.0;
 	constexpr real_t kRecoveryDistance    = 32.0;
@@ -75,6 +83,7 @@ enum class BotState
 	SeekItem,
 	SeekSwitch,
 	SeekDoor,
+	SeekExplore,
 	SeekLadder,
 	InteractSwitch,
 	InteractLadder,
@@ -91,20 +100,33 @@ struct BotCtrlState
 	Uint32    nextAttackTick       = 0;
 	Uint32    nextEquipScanTick    = 0;
 	Uint32    nextTargetScanTick   = 0;
+	Uint32    nextExploreScanTick  = 0;
 	Uint32    nextStateAnnounceTick= 0;
 	Uint32    nextStuckSampleTick  = 0;
 	Uint32    recoveryUntil        = 0;
+	Uint32    combatAvoidUntil     = 0;
+	Uint32    progressAvoidUntil   = 0;
 	Uint32    skippedTargetUid     = 0;
 	Uint32    skippedTargetUntil   = 0;
+	Uint32    skippedTargetUids[8] = {};
+	Uint32    skippedTargetUntils[8] = {};
 	Uint32    interactHoldEnd      = 0;
 	BotState  skippedTargetState   = BotState::Idle;
+	BotState  skippedTargetStates[8] = {};
 	real_t    lastSampleX          = 0.0;
 	real_t    lastSampleY          = 0.0;
 	real_t    recoveryX            = 0.0;
 	real_t    recoveryY            = 0.0;
+	int       exploreTileX         = -1;
+	int       exploreTileY         = -1;
+	int       visitedWidth         = 0;
+	int       visitedHeight        = 0;
 	int       pathFailCount        = 0;
 	int       stuckSamples         = 0;
+	int       visitedCount         = 0;
+	int       skippedTargetCursor  = 0;
 	bool      switchAlreadyUsed[256] = {};  // uid % 256 bloom filter
+	std::vector<unsigned char> visitedTiles;
 };
 
 static BotCtrlState g_bots[MAXPLAYERS];
@@ -131,6 +153,115 @@ static bool tileWalkable(Entity& self, int tx, int ty)
 	return !checkObstacle((tx << 4) + 8, (ty << 4) + 8, &self, nullptr);
 }
 
+static bool isStartMap()
+{
+	return strstr(map.name, "start") != nullptr;
+}
+
+static int tileIndex(int tx, int ty, int width)
+{
+	return ty * width + tx;
+}
+
+static void resetVisitedMap(BotCtrlState& bot)
+{
+	bot.visitedWidth = static_cast<int>(map.width);
+	bot.visitedHeight = static_cast<int>(map.height);
+	bot.visitedCount = 0;
+	bot.exploreTileX = -1;
+	bot.exploreTileY = -1;
+	bot.nextExploreScanTick = 0;
+	const int tileCount = std::max(0, bot.visitedWidth * bot.visitedHeight);
+	bot.visitedTiles.assign(static_cast<size_t>(tileCount), 0);
+}
+
+static void ensureVisitedMap(BotCtrlState& bot)
+{
+	const int width = static_cast<int>(map.width);
+	const int height = static_cast<int>(map.height);
+	const int tileCount = std::max(0, width * height);
+	if ( bot.visitedWidth != width || bot.visitedHeight != height
+		|| bot.visitedTiles.size() != static_cast<size_t>(tileCount) )
+	{
+		resetVisitedMap(bot);
+	}
+}
+
+static void markVisitedAround(Entity& self, BotCtrlState& bot)
+{
+	ensureVisitedMap(bot);
+	if ( bot.visitedTiles.empty() ) { return; }
+
+	const int cx = static_cast<int>(floor(self.x / 16.0));
+	const int cy = static_cast<int>(floor(self.y / 16.0));
+	for ( int y = cy - kVisitedMarkRadius; y <= cy + kVisitedMarkRadius; ++y )
+	{
+		for ( int x = cx - kVisitedMarkRadius; x <= cx + kVisitedMarkRadius; ++x )
+		{
+			if ( x < 0 || y < 0 || x >= map.width || y >= map.height ) { continue; }
+			const int idx = tileIndex(x, y, map.width);
+			if ( !bot.visitedTiles[static_cast<size_t>(idx)] )
+			{
+				bot.visitedTiles[static_cast<size_t>(idx)] = 1;
+				++bot.visitedCount;
+			}
+		}
+	}
+}
+
+static bool hasVisitedNeighbor(const BotCtrlState& bot, int tx, int ty)
+{
+	static const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+	for ( const auto& dir : dirs )
+	{
+		const int nx = tx + dir[0];
+		const int ny = ty + dir[1];
+		if ( nx < 0 || ny < 0 || nx >= bot.visitedWidth || ny >= bot.visitedHeight ) { continue; }
+		const int idx = tileIndex(nx, ny, bot.visitedWidth);
+		if ( bot.visitedTiles[static_cast<size_t>(idx)] )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool findExploreTile(Entity& self, BotCtrlState& bot, int& outX, int& outY)
+{
+	ensureVisitedMap(bot);
+	if ( bot.visitedTiles.empty() ) { return false; }
+
+	const int cx = static_cast<int>(floor(self.x / 16.0));
+	const int cy = static_cast<int>(floor(self.y / 16.0));
+	int bestScore = 999999;
+	bool found = false;
+
+	const int width = static_cast<int>(map.width);
+	const int height = static_cast<int>(map.height);
+	for ( int y = std::max(0, cy - kExploreSearchTiles); y <= std::min(height - 1, cy + kExploreSearchTiles); ++y )
+	{
+		for ( int x = std::max(0, cx - kExploreSearchTiles); x <= std::min(width - 1, cx + kExploreSearchTiles); ++x )
+		{
+			const int idx = tileIndex(x, y, map.width);
+			if ( bot.visitedTiles[static_cast<size_t>(idx)] ) { continue; }
+			if ( !hasVisitedNeighbor(bot, x, y) ) { continue; }
+			if ( !tileWalkable(self, x, y) ) { continue; }
+
+			const int dx = x - cx;
+			const int dy = y - cy;
+			const int score = dx * dx + dy * dy;
+			if ( score < bestScore )
+			{
+				bestScore = score;
+				outX = x;
+				outY = y;
+				found = true;
+			}
+		}
+	}
+	return found;
+}
+
 static void clearPath(Entity& e)
 {
 	if ( e.path )
@@ -152,8 +283,35 @@ static void resetStuckTracking(Entity& self, BotCtrlState& bot)
 static bool isSkippedTarget(const BotCtrlState& bot, const Entity* e, BotState state)
 {
 	if ( !e ) { return false; }
-	if ( ticks >= bot.skippedTargetUntil ) { return false; }
-	return bot.skippedTargetUid == e->getUID() && bot.skippedTargetState == state;
+	if ( ticks < bot.skippedTargetUntil
+		&& bot.skippedTargetUid == e->getUID()
+		&& bot.skippedTargetState == state )
+	{
+		return true;
+	}
+	for ( size_t i = 0; i < 8; ++i )
+	{
+		if ( ticks < bot.skippedTargetUntils[i]
+			&& bot.skippedTargetUids[i] == e->getUID()
+			&& bot.skippedTargetStates[i] == state )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static void skipTarget(BotCtrlState& bot, Entity& target, BotState state)
+{
+	bot.skippedTargetUid = target.getUID();
+	bot.skippedTargetState = state;
+	bot.skippedTargetUntil = ticks + kSkipTargetTicks;
+
+	const int idx = bot.skippedTargetCursor % 8;
+	bot.skippedTargetUids[idx] = target.getUID();
+	bot.skippedTargetStates[idx] = state;
+	bot.skippedTargetUntils[idx] = ticks + kSkipTargetTicks;
+	bot.skippedTargetCursor = (bot.skippedTargetCursor + 1) % 8;
 }
 
 static void dampVel(Entity& e)
@@ -302,11 +460,18 @@ static bool updateStuckTracking(int playerNum, Entity& self, BotCtrlState& bot, 
 	bot.recoveryY = self.y + sin(atan2(self.y - target.y, self.x - target.x)) * kRecoveryDistance;
 	bot.stuckSamples = 0;
 
-	if ( state == BotState::SeekItem || state == BotState::SeekDoor || state == BotState::SeekSwitch )
+	if ( state == BotState::SeekMonster || state == BotState::SeekItem
+		|| state == BotState::SeekDoor || state == BotState::SeekSwitch )
 	{
-		bot.skippedTargetUid = target.getUID();
-		bot.skippedTargetState = state;
-		bot.skippedTargetUntil = ticks + kSkipTargetTicks;
+		skipTarget(bot, target, state);
+		if ( state == BotState::SeekMonster )
+		{
+			bot.combatAvoidUntil = ticks + kCombatAvoidTicks;
+		}
+		else if ( state == BotState::SeekSwitch || state == BotState::SeekDoor )
+		{
+			bot.progressAvoidUntil = ticks + kProgressAvoidTicks;
+		}
 		bot.targetUid = 0;
 		setState(playerNum, bot, BotState::Idle);
 	}
@@ -394,8 +559,9 @@ static void tryAutoEquip(int playerNum)
 // Target finders
 // ---------------------------------------------------------------------------
 
-static Entity* findNearestMonster(Entity& self, real_t radius)
+static Entity* findNearestMonster(Entity& self, BotCtrlState& bot, real_t radius)
 {
+	if ( ticks < bot.combatAvoidUntil ) { return nullptr; }
 	if ( !map.creatures ) { return nullptr; }
 	Entity* best = nullptr;
 	real_t  bestDist = radius;
@@ -408,6 +574,7 @@ static Entity* findNearestMonster(Entity& self, real_t radius)
 		Stat* st = e->getStats();
 		if ( !st || st->HP <= 0 )         { continue; }
 		if ( !self.checkEnemy(e) )        { continue; }
+		if ( isSkippedTarget(bot, e, BotState::SeekMonster) ) { continue; }
 		const real_t d = dist2(self.x, self.y, e->x, e->y);
 		if ( d < bestDist )
 		{
@@ -441,6 +608,7 @@ static Entity* findNearestItem(Entity& self, BotCtrlState& bot, real_t radius)
 // Find the nearest un-toggled switch/lever.
 static Entity* findNearestSwitch(Entity& self, BotCtrlState& bot, real_t radius)
 {
+	if ( ticks < bot.progressAvoidUntil ) { return nullptr; }
 	if ( !map.entities ) { return nullptr; }
 	Entity* best = nullptr;
 	real_t  bestDist = radius;
@@ -476,6 +644,7 @@ static bool isClosedUnlockedDoor(Entity* e)
 
 static Entity* findNearestClosedDoor(Entity& self, BotCtrlState& bot, real_t radius)
 {
+	if ( ticks < bot.progressAvoidUntil ) { return nullptr; }
 	if ( !map.entities ) { return nullptr; }
 	Entity* best = nullptr;
 	real_t bestDist = radius;
@@ -538,6 +707,7 @@ static const char* stateName(BotState s)
 		case BotState::SeekItem:       return "loot";
 		case BotState::SeekSwitch:     return "switch";
 		case BotState::SeekDoor:       return "door";
+		case BotState::SeekExplore:    return "explore";
 		case BotState::SeekLadder:     return "seek_exit";
 		case BotState::InteractSwitch: return "interact_switch";
 		case BotState::InteractLadder: return "interact_ladder";
@@ -581,9 +751,16 @@ void setEnabled(int playerNum, bool enabled, bool announce)
 		bot.targetUid         = 0;
 		bot.nextTargetScanTick = 0;
 		bot.recoveryUntil     = 0;
+		bot.combatAvoidUntil  = 0;
+		bot.progressAvoidUntil = 0;
 		bot.skippedTargetUid  = 0;
 		bot.skippedTargetUntil = 0;
+		memset(bot.skippedTargetUids, 0, sizeof(bot.skippedTargetUids));
+		memset(bot.skippedTargetUntils, 0, sizeof(bot.skippedTargetUntils));
+		memset(bot.skippedTargetStates, 0, sizeof(bot.skippedTargetStates));
+		bot.skippedTargetCursor = 0;
 		bot.stuckSamples      = 0;
+		resetVisitedMap(bot);
 		printlog("[Autoplay] Autoplay ENABLED for player %d.", playerNum);
 		if ( announce )
 		{
@@ -620,10 +797,17 @@ void onLevelChange()
 		bot.nextPathTick      = 0;
 		bot.nextTargetScanTick= 0;
 		bot.recoveryUntil     = 0;
+		bot.combatAvoidUntil  = 0;
+		bot.progressAvoidUntil = 0;
 		bot.skippedTargetUid  = 0;
 		bot.skippedTargetUntil= 0;
+		memset(bot.skippedTargetUids, 0, sizeof(bot.skippedTargetUids));
+		memset(bot.skippedTargetUntils, 0, sizeof(bot.skippedTargetUntils));
+		memset(bot.skippedTargetStates, 0, sizeof(bot.skippedTargetStates));
+		bot.skippedTargetCursor = 0;
 		bot.stuckSamples      = 0;
 		bot.interactHoldEnd   = 0;
+		resetVisitedMap(bot);
 		memset(bot.switchAlreadyUsed, 0, sizeof(bot.switchAlreadyUsed));
 		printlog("[Autoplay] Level changed - reset navigation state for player %d.", p);
 	}
@@ -641,6 +825,8 @@ bool update(Entity& self, int playerNum)
 	if ( multiplayer != SINGLE || !players[playerNum] ) { return false; }
 	if ( !stats[playerNum] || stats[playerNum]->HP <= 0 ) { return false; }
 	if ( !self.isMobile() || gamePaused ) { return false; }
+
+	markVisitedAround(self, bot);
 
 	if ( bot.recoveryUntil > ticks )
 	{
@@ -733,6 +919,16 @@ bool update(Entity& self, int playerNum)
 				if ( cur->behavior != &actItem ) { bot.targetUid = 0; }
 			}
 		}
+		if ( bot.state == BotState::SeekExplore )
+		{
+			if ( bot.exploreTileX < 0 || bot.exploreTileY < 0
+				|| bot.exploreTileX >= map.width || bot.exploreTileY >= map.height )
+			{
+				bot.exploreTileX = -1;
+				bot.exploreTileY = -1;
+				setState(playerNum, bot, BotState::Idle);
+			}
+		}
 	}
 
 	// =======================================================================
@@ -740,7 +936,7 @@ bool update(Entity& self, int playerNum)
 	// =======================================================================
 	if ( doScan || bot.state == BotState::SeekMonster )
 	{
-		Entity* monster = findNearestMonster(self, kMonsterSearchRadius);
+		Entity* monster = findNearestMonster(self, bot, kMonsterSearchRadius);
 		if ( monster )
 		{
 			if ( bot.targetUid != monster->getUID() )
@@ -905,7 +1101,10 @@ bool update(Entity& self, int playerNum)
 	// =======================================================================
 	if ( doScan || bot.state == BotState::SeekItem )
 	{
-		Entity* groundItem = progressTargetAvailable ? nullptr : findNearestItem(self, bot, kSearchRadius);
+		int exploreProbeX = -1;
+		int exploreProbeY = -1;
+		const bool deferLootForExplore = !isStartMap() && findExploreTile(self, bot, exploreProbeX, exploreProbeY);
+		Entity* groundItem = (progressTargetAvailable || deferLootForExplore) ? nullptr : findNearestItem(self, bot, kSearchRadius);
 		if ( groundItem )
 		{
 			if ( bot.targetUid != groundItem->getUID() )
@@ -950,7 +1149,59 @@ bool update(Entity& self, int playerNum)
 	}
 
 	// =======================================================================
-	// Priority 5 - Seek and use the exit ladder
+	// Priority 5 - Explore local frontiers before exiting generated levels
+	// =======================================================================
+	if ( !isStartMap() && (doScan || bot.state == BotState::SeekExplore) )
+	{
+		if ( ticks >= bot.nextExploreScanTick || bot.state == BotState::SeekExplore )
+		{
+			int tx = -1;
+			int ty = -1;
+			if ( findExploreTile(self, bot, tx, ty) )
+			{
+				if ( bot.state != BotState::SeekExplore || bot.exploreTileX != tx || bot.exploreTileY != ty )
+				{
+					bot.exploreTileX = tx;
+					bot.exploreTileY = ty;
+					bot.targetUid = 0;
+					clearPath(self);
+					resetStuckTracking(self, bot);
+					printlog("[Autoplay] Player %d exploring frontier tile %d,%d visited=%d.",
+						playerNum,
+						tx,
+						ty,
+						bot.visitedCount);
+				}
+				setState(playerNum, bot, BotState::SeekExplore);
+			}
+			else if ( bot.state == BotState::SeekExplore )
+			{
+				bot.exploreTileX = -1;
+				bot.exploreTileY = -1;
+				setState(playerNum, bot, BotState::Idle);
+			}
+			bot.nextExploreScanTick = ticks + kExploreScanCooldown;
+		}
+	}
+
+	if ( bot.state == BotState::SeekExplore )
+	{
+		const real_t tx = bot.exploreTileX * 16 + 8;
+		const real_t ty = bot.exploreTileY * 16 + 8;
+		const real_t d = approachPoint(self, bot, tx, ty);
+		if ( d <= kExploreArriveRange )
+		{
+			markVisitedAround(self, bot);
+			bot.exploreTileX = -1;
+			bot.exploreTileY = -1;
+			setState(playerNum, bot, BotState::Idle);
+			dampVel(self);
+		}
+		return true;
+	}
+
+	// =======================================================================
+	// Priority 6 - Seek and use the exit ladder
 	// =======================================================================
 	if ( bot.state != BotState::SeekLadder )
 	{
@@ -984,7 +1235,7 @@ bool update(Entity& self, int playerNum)
 			return true;
 		}
 		// Hold off if monsters are still nearby
-		if ( doScan && findNearestMonster(self, kMonsterSearchRadius) )
+		if ( doScan && findNearestMonster(self, bot, kMonsterSearchRadius) )
 		{
 			setState(playerNum, bot, BotState::Idle);
 			return true;
