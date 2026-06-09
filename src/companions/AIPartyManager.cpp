@@ -16,6 +16,7 @@ namespace
 {
 	bool enabled = false;
 	bool devTestEnemyEnabled = false;
+	bool aiPlayerSlots[MAXPLAYERS] = {};
 	MemberDefinition members[kMaxMembers] = {};
 
 	bool validIndex(int index)
@@ -26,6 +27,19 @@ namespace
 	int playerSlotForIndex(int index)
 	{
 		return kFirstPlayerSlot + index;
+	}
+
+	bool validPlayerSlot(int playerSlot)
+	{
+		return playerSlot > 0 && playerSlot < MAXPLAYERS;
+	}
+
+	void setAIPlayerSlot(int playerSlot, bool value)
+	{
+		if ( validPlayerSlot(playerSlot) )
+		{
+			aiPlayerSlots[playerSlot] = value;
+		}
 	}
 }
 
@@ -56,6 +70,10 @@ void setEnabled(bool value)
 
 void reset()
 {
+	for ( int i = 0; i < MAXPLAYERS; ++i )
+	{
+		aiPlayerSlots[i] = false;
+	}
 	for ( int i = 0; i < kMaxMembers; ++i )
 	{
 		members[i] = MemberDefinition();
@@ -73,6 +91,7 @@ bool setMember(int index, const Definition& definition)
 	members[index].character = definition;
 	members[index].playerSlot = playerSlotForIndex(index);
 	members[index].state = SlotState::Configured;
+	setAIPlayerSlot(members[index].playerSlot, true);
 	return true;
 }
 
@@ -83,6 +102,7 @@ bool clearMember(int index)
 		return false;
 	}
 
+	setAIPlayerSlot(members[index].playerSlot, false);
 	members[index] = MemberDefinition();
 	members[index].playerSlot = playerSlotForIndex(index);
 	return true;
@@ -146,6 +166,8 @@ bool preparePlayerSlotsForNewGame()
 
 		players[playerSlot]->bSplitscreen = false;
 		players[playerSlot]->splitScreenType = Player::SPLITSCREEN_DEFAULT;
+		client_disconnected[playerSlot] = true;
+		setAIPlayerSlot(playerSlot, true);
 
 		stats[playerSlot]->clearStats();
 		stats[playerSlot]->playerRace = member.character.playerRace;
@@ -181,9 +203,14 @@ bool usesPlayerSlot(int playerSlot)
 	return false;
 }
 
+bool isAIPlayerSlot(int playerSlot)
+{
+	return validPlayerSlot(playerSlot) && aiPlayerSlots[playerSlot];
+}
+
 bool isSimulatedPlayerSlot(int playerSlot)
 {
-	return enabled && usesPlayerSlot(playerSlot);
+	return enabled && isAIPlayerSlot(playerSlot);
 }
 
 bool markSpawnedForPlayerSlot(int playerSlot)

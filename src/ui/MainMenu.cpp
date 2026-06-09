@@ -17389,12 +17389,38 @@ failed:
 		Companions::AIParty::setEnabled(Companions::AIParty::getConfiguredMemberCount() > 0);
 	}
 
+	static Companions::Role roleForAIPartyClass(const int playerClass)
+	{
+		switch ( playerClass )
+		{
+			case CLASS_HEALER:
+			case CLASS_CLERIC:
+			case CLASS_PALADIN:
+				return Companions::Role::Healer;
+			case CLASS_BARBARIAN:
+			case CLASS_WARRIOR:
+			case CLASS_MONK:
+			case CLASS_PUNISHER:
+				return Companions::Role::Fighter;
+			case CLASS_WIZARD:
+			case CLASS_ARCANIST:
+			case CLASS_CONJURER:
+			case CLASS_MESMER:
+			case CLASS_SHAMAN:
+			case CLASS_HUNTER:
+			case CLASS_MACHINIST:
+				return Companions::Role::Ranged;
+			default:
+				return Companions::Role::Follow;
+		}
+	}
+
 	static Companions::Definition defaultAIPartyDefinition(const int memberIndex, const int playerClass = CLASS_HEALER)
 	{
 		Companions::Definition definition;
 		definition.playerRace = RACE_HUMAN;
 		definition.playerClass = playerClass;
-		definition.role = playerClass == CLASS_HEALER ? Companions::Role::Healer : Companions::Role::Follow;
+		definition.role = roleForAIPartyClass(playerClass);
 		snprintf(definition.name, sizeof(definition.name), "AI %d %s", memberIndex + 1, playerClassLangEntry(playerClass, 0));
 		return definition;
 	}

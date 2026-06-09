@@ -116,6 +116,7 @@ list(APPEND GAME_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/companions/AIPartyController.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/companions/AIPartyManager.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/companions/CompanionManager.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/companions/AutoplayController.cpp"
 )
 
 list(APPEND EDITOR_SOURCES

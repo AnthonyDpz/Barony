@@ -215,14 +215,27 @@ Test:
 - Regression test after the simulated-slot fix still reaches `start.lmp`, spawns AI slot 1, starts the controller, and exits with engine `success`.
 - Follow-up UI-path fix removes AI slots from `playersInLobby` and reorders AI preparation before `doNewGame()` map load; build passes.
 - Added a launch-time guard that reserves configured AI slots for simulation only and logs the final human lobby count/split-screen state.
+- Added an explicit AI-owned slot marker in `AIPartyManager`; simulated party slots no longer rely only on `client_disconnected` to be recognized as AI-controlled.
 - User UI-path log `log_20260606_015950.txt` confirmed the selected IA were configured from character creation, prepared before `doNewGame()`, spawned on `start.lmp`, and reached controller activation. The remaining problem was not creation; it was visibility/integration.
 - Simulated AI player slots now remain visible in the player ally bars even though `client_disconnected[slot]` stays true to avoid split-screen/controller reconnect behavior.
 - AI party spawns now send a local status message to player 0, so a successful player-slot spawn is visible in-game and not only in logs.
 - Test after player-entity retention fix: `-quickstart=healer -aiparty=healer,warrior` spawns slots 1 and 2, activates both controllers, adds HUD player bars for `AI healer` and `AI warrior`, and keeps the follower healer prototype on the follower HUD.
 - First assist-combat pass implemented: AI party members scan for nearby hostile monsters, switch to `assist`, approach the target, face it, and trigger a basic player attack with cooldown.
 - Added dev-only `-aipartytestenemy` launch flag to spawn a hostile rat near player 0 for deterministic AI combat validation. Test logs confirmed mode `assist` and `AI player slot 2 attacks target ...`.
+- Updated `-aipartytestenemy` into a combat/heal validation mode: it spawns a small rat wave and applies a controlled nonlethal wound to player 0, producing deterministic `AI healer slot 1 healed player slot 0 ...` log coverage.
+- Healer support now scans wounded AI party slots in range and can heal them after player 0 priority is satisfied; the deterministic test wounds slot 2 and logs `AI healer slot 1 healed player slot 2 ...` after cooldown.
+- Ally heals now produce a player-facing status message, e.g. `AI healer heals AI warrior for 8 HP.`
+- CLI and menu AI party setup now map selected classes to more specific roles; `warrior` now configures/prepares as `fighter` instead of generic `follow`.
+- First fighter behavior pass: fighters scan farther, hold targets longer, attack with a slightly wider melee range and shorter cooldown, and force more direct target aggro. Logs show `AI player slot 2 fighter attacks target ...`.
+- The starting follower healer prototype is suppressed while AI party is enabled, so AI party validation is no longer polluted by `[Companions] Spawned starting companion ...`.
+- `-aipartytestenemy` now adapts the enemy wave to the tested party: fighter parties get 3 rats, non-fighter parties get 1 rat, keeping healer/ranged tests from becoming lethal before support behavior can be observed.
+- CLI class parsing now accepts the full `NUMCLASSES` range, so later classes such as `hunter` can be selected through `-aiparty=healer,hunter`.
+- First ranged behavior pass: ranged members scan farther, keep a preferred minimum distance, back away when the target gets too close, and apply a small prototype hit while the native ranged/player attack path is investigated. Logs show `AI player slot 2 ranged hits target ...`.
+- Test after the ranged pass: `-quickstart=healer -aiparty=healer,hunter -aipartytestenemy` configures slot 2 as `role=ranged`, wounds the hunter to trigger ally heal coverage, applies repeated ranged prototype hits to the rat, returns both AI slots to follow, and logs `AI healer heals AI hunter for 7 HP.` without crash.
+- First player autoplay pass implemented in `AutoplayController`: player 0 can toggle autoplay with F9, or enable it for reproducible tests with `-autoplay`. The controller seeks nearby monsters, activates progression switches, opens nearby unlocked doors, loots ground items, auto-equips simple upgrades, then uses the exit.
+- Autoplay validation: `-quickstart=healer -aiparty=healer,warrior -autoplay` leaves `start.lmp`, activates the lever, opens a nearby unlocked door, triggers the exit from a widened trapdoor range, generates dungeon level 1, and respawns AI party slots on the new level.
 - macOS `screencapture` successfully captured the single-viewport AI party HUD after the simulated-slot fix.
-- The healer support branch needs a deterministic damage test, because the normal quickstart starts player 0 and the AI healer at full HP.
+- The healer support branch now has deterministic CLI coverage; it still needs a manual gameplay pass for timing, VFX/audio, and UX feel.
 - Movement telemetry is available when the AI has to move toward a formation target.
 - Visual movement after player movement still needs a manual pass; the macOS `osascript` keyboard automation blocked during an earlier attempt.
 
@@ -237,10 +250,13 @@ Test:
 
 ## Next concrete task
 
+Detailed autoplay/AI party roadmap: `docs/autoplay_ai_development_plan.md`.
+
 Continue Stage F:
 
 1. Confirm visually from the normal character creation flow that the selected AI slot follows after player movement.
 2. Add an explicit AI-owned slot flag/helper instead of relying only on `client_disconnected`.
 3. Add a deterministic dev-only damage trigger or quickstart option so healer support can be tested from logs without manual save editing.
-4. Replace the direct HP restore with native spell/item usage once the support decision loop is validated.
-5. Keep the follower Healer active as the support-AI test bed.
+4. Replace prototype ranged direct damage with native projectile/item/spell usage once the slot-IA attack crash is understood.
+5. Replace the direct HP restore with native spell/item usage once the support decision loop is validated.
+6. Extend autoplay beyond the first-level proof: robust room/frontier exploration, class/race-aware equipment scoring, consumable use, safer combat decisions, and smarter timing for using the level exit.

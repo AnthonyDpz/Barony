@@ -17,6 +17,7 @@ int getConfiguredMemberCount();
 
 bool preparePlayerSlotsForNewGame();
 bool usesPlayerSlot(int playerSlot);
+bool isAIPlayerSlot(int playerSlot);
 bool isSimulatedPlayerSlot(int playerSlot);
 bool markSpawnedForPlayerSlot(int playerSlot);
 unsigned int getSpawnedEntityUidForPlayerSlot(int playerSlot);

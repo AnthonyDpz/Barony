@@ -53,6 +53,7 @@
 #include "ui/MainMenu.hpp"
 #include "ui/LoadingScreen.hpp"
 #include "companions/AIPartyManager.hpp"
+#include "companions/AutoplayController.hpp"
 
 #include "UnicodeDecoder.h"
 
@@ -65,6 +66,7 @@
 namespace
 {
 	char aipartyToLoad[256] = "";
+	bool autoplayQuickstart = false;
 
 	bool caseInsensitiveEquals(const char* left, const char* right)
 	{
@@ -110,7 +112,7 @@ namespace
 		{
 			return -1;
 		}
-		for ( int c = 0; c <= CLASS_MONK; ++c )
+		for ( int c = 0; c < NUMCLASSES; ++c )
 		{
 			if ( caseInsensitiveEquals(token, playerClassLangEntry(c, 0)) )
 			{
@@ -118,6 +120,32 @@ namespace
 			}
 		}
 		return -1;
+	}
+
+	Companions::Role roleForAIPartyClass(int playerClass)
+	{
+		switch ( playerClass )
+		{
+			case CLASS_HEALER:
+			case CLASS_CLERIC:
+			case CLASS_PALADIN:
+				return Companions::Role::Healer;
+			case CLASS_BARBARIAN:
+			case CLASS_WARRIOR:
+			case CLASS_MONK:
+			case CLASS_PUNISHER:
+				return Companions::Role::Fighter;
+			case CLASS_WIZARD:
+			case CLASS_ARCANIST:
+			case CLASS_CONJURER:
+			case CLASS_MESMER:
+			case CLASS_SHAMAN:
+			case CLASS_HUNTER:
+			case CLASS_MACHINIST:
+				return Companions::Role::Ranged;
+			default:
+				return Companions::Role::Follow;
+		}
 	}
 
 	void configureAIPartyFromArgument()
@@ -160,7 +188,7 @@ namespace
 
 			Companions::Definition definition;
 			definition.playerClass = playerClass;
-			definition.role = playerClass == CLASS_HEALER ? Companions::Role::Healer : Companions::Role::Follow;
+			definition.role = roleForAIPartyClass(playerClass);
 			snprintf(definition.name, sizeof(definition.name), "AI %s", playerClassLangEntry(playerClass, 0));
 			if ( Companions::AIParty::setMember(memberIndex, definition) )
 			{
@@ -1955,6 +1983,7 @@ void gameLogic(void)
 				    // when this flag is set, it's time to load the next level.
 					loadnextlevel = false;
 					loadedNextLevel = true;
+					Autoplay::onLevelChange();
 
 					int totalFloorGold = 0;
 					int totalFloorItems = 0;
@@ -7394,6 +7423,10 @@ int main(int argc, char** argv)
 						Companions::AIParty::setDevTestEnemyEnabled(true);
 						printlog("[AIParty] Dev test enemy spawn enabled.");
 					}
+					else if (!strcmp(argv[c], "-autoplay"))
+					{
+						autoplayQuickstart = true;
+					}
 					else if (!strncmp(argv[c], "-datadir=", 9))
 					{
 						datadirsz = std::min(sizeof(datadir) - 1, strlen(argv[c] + 9));
@@ -7749,7 +7782,7 @@ int main(int argc, char** argv)
 				{
 					if (classtoquickstart[0] != '\0')
 					{
-						for ( c = 0; c <= CLASS_MONK; c++ ) {
+						for ( c = 0; c < NUMCLASSES; c++ ) {
 							if ( !strcmp(classtoquickstart, playerClassLangEntry(c, 0)) ) {
 								client_classes[0] = c;
 								break;
@@ -7775,6 +7808,10 @@ int main(int argc, char** argv)
 						net_rng.seedBytes(&uniqueGameKey, sizeof(uniqueGameKey));
 						Companions::AIParty::preparePlayerSlotsForNewGame();
 						doNewGame(false);
+						if ( autoplayQuickstart )
+						{
+							Autoplay::setEnabled(0, true, false);
+						}
 					}
 					else
 					{

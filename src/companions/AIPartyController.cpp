@@ -39,8 +39,22 @@ namespace
 	constexpr real_t kAssistGiveUpRange = 288.0;
 	constexpr real_t kMeleeAttackRange = 30.0;
 	constexpr int kAttackCooldownTicks = TICKS_PER_SECOND;
+	constexpr real_t kFighterAssistSearchRange = 256.0;
+	constexpr real_t kFighterAssistGiveUpRange = 384.0;
+	constexpr real_t kFighterAttackRange = 34.0;
+	constexpr int kFighterAttackCooldownTicks = TICKS_PER_SECOND * 3 / 4;
+	constexpr real_t kRangedAssistSearchRange = 288.0;
+	constexpr real_t kRangedAssistGiveUpRange = 384.0;
+	constexpr real_t kRangedAttackRange = 144.0;
+	constexpr real_t kRangedPreferredMinRange = 72.0;
+	constexpr int kRangedAttackCooldownTicks = TICKS_PER_SECOND;
+	constexpr Sint32 kRangedPrototypeDamage = 4;
+	constexpr int kDevTestEnemyCountDefault = 1;
+	constexpr int kDevTestEnemyCountWithFighter = 3;
+	constexpr real_t kDevTestEnemyRadius = 56.0;
 	bool controllerAnnounced[MAXPLAYERS] = {};
 	bool devTestEnemySpawned = false;
+	bool devTestLeaderDamaged = false;
 
 	enum class ControllerMode
 	{
@@ -270,6 +284,15 @@ namespace
 		capVelocity(follower, maxSpeed);
 	}
 
+	void moveDirectlyAwayFrom(Entity& follower, real_t avoidX, real_t avoidY)
+	{
+		const real_t yaw = atan2(follower.y - avoidY, follower.x - avoidX);
+		follower.yaw = yaw + PI;
+		follower.vel_x += cos(yaw) * kFollowAcceleration;
+		follower.vel_y += sin(yaw) * kFollowAcceleration;
+		capVelocity(follower, kFollowMaxSpeed * 0.72);
+	}
+
 	real_t applyControlledMovement(Entity& follower)
 	{
 		if ( fabs(follower.vel_x) < 0.001 && fabs(follower.vel_y) < 0.001 )
@@ -336,11 +359,33 @@ namespace
 		return targetStats.HP * 100 <= targetStats.MAXHP * percentThreshold;
 	}
 
+	int healthPercent(Stat& targetStats)
+	{
+		if ( targetStats.MAXHP <= 0 )
+		{
+			return 100;
+		}
+		return static_cast<int>(targetStats.HP * 100 / targetStats.MAXHP);
+	}
+
 	real_t entityDistance(Entity& a, Entity& b)
 	{
 		const real_t dx = a.x - b.x;
 		const real_t dy = a.y - b.y;
 		return sqrt(dx * dx + dy * dy);
+	}
+
+	bool hasAIPlayerRole(Role role)
+	{
+		for ( int slot = kFirstPlayerSlot; slot < MAXPLAYERS; ++slot )
+		{
+			const MemberDefinition* member = getMemberForPlayerSlot(slot);
+			if ( member && member->character.role == role )
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	bool tryHealerSupport(int playerSlot, Entity& healerEntity, Entity& leader, ControllerState& state)
@@ -362,17 +407,44 @@ namespace
 		Stat* targetStats = nullptr;
 		Entity* targetEntity = nullptr;
 		int targetSlot = -1;
+		int targetPercent = 101;
 		if ( shouldHealTarget(*stats[0], 70) && entityDistance(healerEntity, leader) <= kHealRange )
 		{
 			targetStats = stats[0];
 			targetEntity = &leader;
 			targetSlot = 0;
+			targetPercent = healthPercent(*stats[0]);
 		}
-		else if ( shouldHealTarget(*stats[playerSlot], 50) )
+
+		for ( int slot = kFirstPlayerSlot; slot < MAXPLAYERS; ++slot )
 		{
-			targetStats = stats[playerSlot];
-			targetEntity = &healerEntity;
-			targetSlot = playerSlot;
+			if ( targetSlot == 0 )
+			{
+				break;
+			}
+			if ( !isAIPlayerSlot(slot) || !stats[slot] || !players[slot] || !players[slot]->entity )
+			{
+				continue;
+			}
+
+			const int threshold = slot == playerSlot ? 50 : 70;
+			if ( !shouldHealTarget(*stats[slot], threshold) )
+			{
+				continue;
+			}
+			if ( entityDistance(healerEntity, *players[slot]->entity) > kHealRange )
+			{
+				continue;
+			}
+
+			const int percent = healthPercent(*stats[slot]);
+			if ( percent < targetPercent )
+			{
+				targetStats = stats[slot];
+				targetEntity = players[slot]->entity;
+				targetSlot = slot;
+				targetPercent = percent;
+			}
 		}
 
 		if ( !targetStats || !targetEntity )
@@ -402,6 +474,13 @@ namespace
 		{
 			messagePlayer(0, MESSAGE_STATUS, "[AIParty] %s heals you for %d HP.", stats[playerSlot]->name, healed);
 		}
+		else if ( targetSlot > 0 )
+		{
+			messagePlayer(0, MESSAGE_STATUS, "[AIParty] %s heals %s for %d HP.",
+				stats[playerSlot]->name,
+				targetStats->name,
+				healed);
+		}
 		return true;
 	}
 
@@ -427,10 +506,10 @@ namespace
 		return entityDistance(leader, *target) <= giveUpRange || entityDistance(aiEntity, *target) <= giveUpRange;
 	}
 
-	Entity* findAssistTarget(Entity& aiEntity, Entity& leader, ControllerState& state)
+	Entity* findAssistTarget(Entity& aiEntity, Entity& leader, ControllerState& state, real_t searchRange, real_t giveUpRange, bool preferLeaderThreats)
 	{
 		Entity* currentTarget = uidToEntity(state.targetUid);
-		if ( isAssistTargetValid(aiEntity, leader, currentTarget, kAssistGiveUpRange) )
+		if ( isAssistTargetValid(aiEntity, leader, currentTarget, giveUpRange) )
 		{
 			return currentTarget;
 		}
@@ -447,14 +526,14 @@ namespace
 		for ( node_t* node = map.creatures->first; node != nullptr; node = node->next )
 		{
 			Entity* candidate = static_cast<Entity*>(node->element);
-			if ( !isAssistTargetValid(aiEntity, leader, candidate, kAssistSearchRange) )
+			if ( !isAssistTargetValid(aiEntity, leader, candidate, searchRange) )
 			{
 				continue;
 			}
 
 			const real_t leaderDistance = entityDistance(leader, *candidate);
 			const real_t aiDistance = entityDistance(aiEntity, *candidate);
-			const real_t score = std::min(leaderDistance, aiDistance);
+			const real_t score = preferLeaderThreats ? (leaderDistance * 0.65 + aiDistance * 0.35) : std::min(leaderDistance, aiDistance);
 			if ( !bestTarget || score < bestScore )
 			{
 				bestTarget = candidate;
@@ -469,9 +548,52 @@ namespace
 		return bestTarget;
 	}
 
+	bool applyRangedPrototypeHit(int playerSlot, Entity& aiEntity, Entity& target, real_t targetDistance)
+	{
+		Stat* targetStats = target.getStats();
+		if ( !targetStats || targetStats->HP <= 0 )
+		{
+			return false;
+		}
+
+		const Sint32 oldHP = targetStats->HP;
+		target.modHP(-kRangedPrototypeDamage);
+		const Sint32 damageDone = std::max<Sint32>(0, oldHP - targetStats->HP);
+		if ( damageDone <= 0 )
+		{
+			printlog("[AIParty] AI player slot %d ranged pressure glanced off target uid=%u at distance %.1f.",
+				playerSlot,
+				target.getUID(),
+				targetDistance);
+			return true;
+		}
+
+		target.monsterAcquireAttackTarget(aiEntity, MONSTER_STATE_PATH, true);
+		if ( targetStats->HP <= 0 && oldHP > 0 )
+		{
+			aiEntity.awardXP(&target, true, true);
+		}
+
+		printlog("[AIParty] AI player slot %d ranged hits target uid=%u for %d damage at distance %.1f (hp=%d/%d).",
+			playerSlot,
+			target.getUID(),
+			damageDone,
+			targetDistance,
+			std::max<Sint32>(0, targetStats->HP),
+			targetStats->MAXHP);
+		return true;
+	}
+
 	bool updateAssistCombat(int playerSlot, Entity& aiEntity, Entity& leader, ControllerState& state)
 	{
-		Entity* target = findAssistTarget(aiEntity, leader, state);
+		const MemberDefinition* member = getMemberForPlayerSlot(playerSlot);
+		const bool isFighter = member && member->character.role == Role::Fighter;
+		const bool isRanged = member && member->character.role == Role::Ranged;
+		const real_t searchRange = isFighter ? kFighterAssistSearchRange : (isRanged ? kRangedAssistSearchRange : kAssistSearchRange);
+		const real_t giveUpRange = isFighter ? kFighterAssistGiveUpRange : (isRanged ? kRangedAssistGiveUpRange : kAssistGiveUpRange);
+		const real_t attackRange = isFighter ? kFighterAttackRange : (isRanged ? kRangedAttackRange : kMeleeAttackRange);
+		const int attackCooldown = isFighter ? kFighterAttackCooldownTicks : (isRanged ? kRangedAttackCooldownTicks : kAttackCooldownTicks);
+		Entity* target = findAssistTarget(aiEntity, leader, state, searchRange, giveUpRange, isFighter);
 		if ( !target )
 		{
 			setMode(playerSlot, state, ControllerMode::Follow);
@@ -486,22 +608,36 @@ namespace
 		aiEntity.monsterTargetX = target->x;
 		aiEntity.monsterTargetY = target->y;
 
-		if ( targetDistance > kMeleeAttackRange )
+		if ( isRanged && targetDistance < kRangedPreferredMinRange )
+		{
+			moveDirectlyAwayFrom(aiEntity, target->x, target->y);
+		}
+		else if ( targetDistance > attackRange )
 		{
 			moveDirectlyToward(aiEntity, target->x, target->y, targetDistance);
 			return true;
 		}
-
-		dampVelocity(aiEntity);
+		else
+		{
+			dampVelocity(aiEntity);
+		}
 		if ( ticks >= state.nextAttackTick && aiEntity.skill[9] == 0 )
 		{
+			if ( isRanged )
+			{
+				state.nextAttackTick = ticks + attackCooldown;
+				applyRangedPrototypeHit(playerSlot, aiEntity, *target, targetDistance);
+				return true;
+			}
+
 			const int attackPose = 1 + (playerSlot % 3);
 			const int charge = Stat::getMaxAttackCharge(stats[playerSlot]);
 			aiEntity.attack(attackPose, charge, target);
-			target->monsterAcquireAttackTarget(aiEntity, MONSTER_STATE_PATH, true);
-			state.nextAttackTick = ticks + kAttackCooldownTicks;
-			printlog("[AIParty] AI player slot %d attacks target uid=%u at distance %.1f.",
+			target->monsterAcquireAttackTarget(aiEntity, isFighter ? MONSTER_STATE_ATTACK : MONSTER_STATE_PATH, true);
+			state.nextAttackTick = ticks + attackCooldown;
+			printlog("[AIParty] AI player slot %d%s attacks target uid=%u at distance %.1f.",
 				playerSlot,
+				isFighter ? " fighter" : (isRanged ? " ranged" : ""),
 				target->getUID(),
 				targetDistance);
 		}
@@ -515,18 +651,79 @@ namespace
 			return;
 		}
 
-		const real_t spawnX = leader.x + 64.0 * cos(leader.yaw);
-		const real_t spawnY = leader.y + 64.0 * sin(leader.yaw);
-		Entity* testEnemy = summonMonster(RAT, static_cast<long>(spawnX), static_cast<long>(spawnY), true);
-		if ( !testEnemy )
+		const int enemyCount = hasAIPlayerRole(Role::Fighter) ? kDevTestEnemyCountWithFighter : kDevTestEnemyCountDefault;
+		int spawned = 0;
+		for ( int i = 0; i < enemyCount; ++i )
+		{
+			const real_t angle = leader.yaw + (i - (enemyCount - 1) / 2.0) * 0.65;
+			const real_t spawnX = leader.x + kDevTestEnemyRadius * cos(angle);
+			const real_t spawnY = leader.y + kDevTestEnemyRadius * sin(angle);
+			Entity* testEnemy = summonMonster(RAT, static_cast<long>(spawnX), static_cast<long>(spawnY), true);
+			if ( !testEnemy )
+			{
+				continue;
+			}
+
+			testEnemy->monsterAcquireAttackTarget(leader, MONSTER_STATE_PATH, true);
+			++spawned;
+			printlog("[AIParty] Spawned dev test enemy %d/%d uid=%u near player 0 for AI party combat/heal validation.",
+				spawned,
+				enemyCount,
+				testEnemy->getUID());
+		}
+
+		devTestEnemySpawned = true;
+		printlog("[AIParty] Dev test enemy wave spawned %d/%d enemy(s).",
+			spawned,
+			enemyCount);
+	}
+
+	void applyDevTestDamage(Entity& leader)
+	{
+		if ( devTestLeaderDamaged || !isDevTestEnemyEnabled() || !devTestEnemySpawned || !stats[0] )
+		{
+			return;
+		}
+		if ( stats[0]->MAXHP <= 1 || stats[0]->HP <= 0 )
 		{
 			return;
 		}
 
-		testEnemy->monsterAcquireAttackTarget(leader, MONSTER_STATE_PATH, true);
-		devTestEnemySpawned = true;
-		printlog("[AIParty] Spawned dev test enemy uid=%u near player 0 for AI party combat validation.",
-			testEnemy->getUID());
+		const Sint32 woundPercent = hasAIPlayerRole(Role::Fighter) ? 55 : 65;
+		const Sint32 targetHP = std::max<Sint32>(1, stats[0]->MAXHP * woundPercent / 100);
+		if ( stats[0]->HP > targetHP )
+		{
+			const Sint32 previousHP = stats[0]->HP;
+			stats[0]->HP = targetHP;
+			printlog("[AIParty] Dev test wounded player 0 for heal validation: hp=%d/%d (was %d).",
+				stats[0]->HP,
+				stats[0]->MAXHP,
+				previousHP);
+		}
+
+		for ( int slot = kFirstPlayerSlot; slot < MAXPLAYERS; ++slot )
+		{
+			if ( !isAIPlayerSlot(slot) || slot == kFirstPlayerSlot || !stats[slot] )
+			{
+				continue;
+			}
+
+			const Sint32 allyTargetHP = std::max<Sint32>(1, stats[slot]->MAXHP * woundPercent / 100);
+			if ( stats[slot]->MAXHP > 1 && stats[slot]->HP > allyTargetHP )
+			{
+				const Sint32 previousHP = stats[slot]->HP;
+				stats[slot]->HP = allyTargetHP;
+				printlog("[AIParty] Dev test wounded AI player slot %d for ally-heal validation: hp=%d/%d (was %d).",
+					slot,
+					stats[slot]->HP,
+					stats[slot]->MAXHP,
+					previousHP);
+			}
+			break;
+		}
+
+		devTestLeaderDamaged = true;
+		(void)leader;
 	}
 }
 
@@ -537,7 +734,7 @@ bool updatePlayerController(Entity& playerEntity)
 	{
 		return false;
 	}
-	if ( !isEnabled() || !usesPlayerSlot(playerSlot) )
+	if ( !isEnabled() || !isAIPlayerSlot(playerSlot) )
 	{
 		return false;
 	}
@@ -562,6 +759,7 @@ bool updatePlayerController(Entity& playerEntity)
 	if ( playerSlot == kFirstPlayerSlot )
 	{
 		spawnDevTestEnemyNearLeader(leader);
+		applyDevTestDamage(leader);
 	}
 
 	if ( !controllerAnnounced[playerSlot] )

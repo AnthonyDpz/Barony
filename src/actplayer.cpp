@@ -33,6 +33,7 @@
 #include "companions/AIPartyController.hpp"
 #include "companions/AIPartyManager.hpp"
 #include "companions/CompanionManager.hpp"
+#include "companions/AutoplayController.hpp"
 #ifdef USE_PLAYFAB
 #include "playfab.hpp"
 #endif
@@ -6150,11 +6151,32 @@ void actPlayer(Entity* my)
 	{
 		return;
 	}
-	if ( PLAYER_NUM == 0 && my->ticks > 10 )
+	if ( PLAYER_NUM == 0 && my->ticks > 10 && !Companions::AIParty::isEnabled() )
 	{
 		Companions::spawnStartingCompanionsForPlayer(PLAYER_NUM);
 	}
 	Companions::AIParty::updatePlayerController(*my);
+
+	// --- Autoplay toggle (F9) and update ---
+	{
+		static bool autoplayF9Prev[MAXPLAYERS] = {};
+		const bool f9Down = (keystatus[SDLK_F9] != 0);
+		if ( f9Down && !autoplayF9Prev[PLAYER_NUM] )
+		{
+			Autoplay::toggle(PLAYER_NUM);
+		}
+		autoplayF9Prev[PLAYER_NUM] = f9Down;
+
+		// If autoplay is active for this slot, run it.
+		// clipMove has already been applied inside update(); zero the velocity
+		// so the normal actPlayer() movement code does not double-apply it.
+		if ( Autoplay::update(*my, PLAYER_NUM) )
+		{
+			my->vel_x = 0.0;
+			my->vel_y = 0.0;
+		}
+	}
+
 	if ( logCheckObstacle )
 	{
 		if ( ticks % 50 == 0 )
