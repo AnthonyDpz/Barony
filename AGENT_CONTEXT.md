@@ -9,6 +9,7 @@
 - M3 autoplay implemente en premiere passe : carte de tuiles visitees, recherche de frontiere locale sur niveaux non-start, cooldown temporaire combat/progression quand une cible bloque, et logs `exploring frontier tile ...`. Build Release OK et smoke test `-autoplay` OK.
 - M4 autoplay implemente en premiere passe : scoring auto-equip pondere par classe/categorie/slot, logs `auto-equipping ... score=... previous=... class=...`. Build Release OK et smoke test `-autoplay` OK.
 - M5 autoplay implemente en premiere passe : scan survie avec potions de soin/restauration magique et nourriture simple selon seuils HP/MP/HUNGER, logs `uses survival ...`. Build Release OK et smoke test `-aipartytestenemy -autoplay` OK.
+- M6 autoplay implemente en premiere passe : combat joueur plus prudent selon classe, retrait si HP bas, healer/ranged/caster gardent plus de distance au lieu de foncer systematiquement. Build Release OK et smoke test `-aipartytestenemy -autoplay` OK.
 
 ## Changements effectues
 

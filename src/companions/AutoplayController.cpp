@@ -47,6 +47,7 @@ namespace
 	constexpr real_t kInteractRange       = TOUCHRANGE - 2.0; // get this close before triggering
 	constexpr real_t kLadderInteractRange = 72.0;
 	constexpr real_t kAttackRange         = 28.0;
+	constexpr real_t kNonMeleeMinRange    = 56.0;
 	constexpr real_t kStopFollowDistance  = 14.0;
 	constexpr real_t kMoveAccel           = 0.18;
 	constexpr real_t kMoveMaxSpeed        = 1.15;
@@ -66,6 +67,7 @@ namespace
 	constexpr int    kSkipTargetTicks     = TICKS_PER_SECOND * 30;
 	constexpr int    kCombatAvoidTicks    = TICKS_PER_SECOND * 20;
 	constexpr int    kProgressAvoidTicks  = TICKS_PER_SECOND * 20;
+	constexpr int    kCombatRetreatHpPercent = 35;
 	constexpr int    kExploreScanCooldown = TICKS_PER_SECOND / 2;
 	constexpr int    kExploreSearchTiles  = 14;
 	constexpr int    kVisitedMarkRadius   = 1;
@@ -338,6 +340,15 @@ static void capVel(Entity& e, real_t maxSpeed)
 static void moveToward(Entity& e, real_t tx, real_t ty)
 {
 	const real_t yaw = atan2(ty - e.y, tx - e.x);
+	e.yaw = yaw;
+	e.vel_x += cos(yaw) * kMoveAccel;
+	e.vel_y += sin(yaw) * kMoveAccel;
+	capVel(e, kMoveMaxSpeed);
+}
+
+static void moveAwayFrom(Entity& e, real_t tx, real_t ty)
+{
+	const real_t yaw = atan2(e.y - ty, e.x - tx);
 	e.yaw = yaw;
 	e.vel_x += cos(yaw) * kMoveAccel;
 	e.vel_y += sin(yaw) * kMoveAccel;
@@ -1121,6 +1132,37 @@ bool update(Entity& self, int playerNum)
 		Entity* monster = uidToEntity(bot.targetUid);
 		if ( monster )
 		{
+			const int playerClass = (playerNum >= 0 && playerNum < MAXPLAYERS) ? client_classes[playerNum] : CLASS_BARBARIAN;
+			const bool cautiousClass = classPrefersSupport(playerClass) || classPrefersRangeOrMagic(playerClass);
+			Stat* playerStats = stats[playerNum];
+			const bool lowHp = playerStats && playerStats->MAXHP > 0
+				&& playerStats->HP * 100 <= playerStats->MAXHP * kCombatRetreatHpPercent;
+			const real_t currentDistance = dist2(self.x, self.y, monster->x, monster->y);
+
+			if ( lowHp && currentDistance > kAttackRange )
+			{
+				skipTarget(bot, *monster, BotState::SeekMonster);
+				bot.combatAvoidUntil = ticks + kCombatAvoidTicks;
+				bot.targetUid = 0;
+				clearPath(self);
+				setState(playerNum, bot, BotState::Idle);
+				printlog("[Autoplay] Player %d avoids combat target=%u HP=%d/%d.",
+					playerNum,
+					monster->getUID(),
+					playerStats->HP,
+					playerStats->MAXHP);
+				return true;
+			}
+
+			if ( cautiousClass && currentDistance < kNonMeleeMinRange && currentDistance > kAttackRange )
+			{
+				clearPath(self);
+				moveAwayFrom(self, monster->x, monster->y);
+				applyMove(self);
+				self.yaw = atan2(monster->y - self.y, monster->x - self.x);
+				return true;
+			}
+
 			real_t d = approachPoint(self, bot, monster->x, monster->y);
 			if ( updateStuckTracking(playerNum, self, bot, BotState::SeekMonster, *monster, d) )
 			{

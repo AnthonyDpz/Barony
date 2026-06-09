@@ -177,6 +177,8 @@ Validation:
 
 ### M6 - Safer Combat and Role-Aware Player Autoplay
 
+Status: first pass implemented, build/test passed.
+
 Problem:
 
 Player autoplay uses simple melee attack even for classes that should kite, cast, or use ranged weapons.
@@ -194,9 +196,10 @@ Implementation:
 
 Validation:
 
-- Build.
-- Run healer, warrior, and hunter quickstarts with `-autoplay`.
-- Confirm no known ranged native attack crash path is used.
+- Build passed with Release target.
+- Smoke test passed with `-quickstart=healer -aiparty=healer,warrior -aipartytestenemy -autoplay`.
+- Confirmed dev combat/heal still works and autoplay continues into switch/door/exploration flow.
+- Current limitation: role-aware behavior is defensive only. Ranged/caster native projectile/spell use is still deferred to M7.
 
 ### M7 - Native Ranged/Spell Integration
 
@@ -236,4 +239,4 @@ Suggested commit prefixes:
 
 ## Immediate Next Task
 
-Implement M6: safer role-aware player autoplay combat.
+Implement M7: native ranged/spell integration.
