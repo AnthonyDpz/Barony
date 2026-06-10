@@ -6164,7 +6164,14 @@ void actPlayer(Entity* my)
 		players[PLAYER_NUM]->entity = my;
 	}
 
-	Companions::AIParty::updatePlayerController(*my);
+	// If the AI party controller ran and applied movement internally via clipMove,
+	// zero velocity here so actPlayer's handlePlayerMovement + clipMove don't
+	// double-apply it (same pattern as the autoplay block below).
+	if ( Companions::AIParty::updatePlayerController(*my) )
+	{
+		my->vel_x = 0.0;
+		my->vel_y = 0.0;
+	}
 
 	// --- Autoplay toggle (F9) and update ---
 	{

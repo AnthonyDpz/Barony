@@ -220,6 +220,81 @@ Validation:
 - Run `-aiparty=healer,hunter -aipartytestenemy`.
 - Confirm projectile/spell behavior, no crash, and expected damage/heal logs.
 
+### M8 - Coherent Role Behaviors (Caster / Healer Passive / Rogue)
+
+Problem:
+
+Several classes are mapped to the wrong role or have incoherent behavior:
+- Wizard, Arcanist, Conjurer, Mesmer, Shaman are in `Role::Ranged` but carry magic staffs — `isRangedWeapon` returns false, so they fall to the prototype damage fallback. They never cast spells.
+- Healer enters normal combat after healing instead of staying in formation.
+- Rogue/Joker fall to `Role::Follow` (generic melee) with no class identity.
+
+Implementation:
+
+- Add `Role::Caster` for wizard/arcanist/conjurer/mesmer/shaman. A caster:
+  - keeps preferred distance (similar to ranged);
+  - attacks via `castSpell()` with an appropriate offensive spell from its known list (magic missile as default, fireball if available, etc.);
+  - falls back to staff melee if out of MP.
+- Healer: after healing or when no heal target exists, remain in formation rather than seeking combat. Only engage melee if an enemy is at adjacent range.
+- Rogue: map to a new light-fighter variant — sneak attack priority, slightly shorter aggro range.
+- Update `roleForAIPartyClass()` in `game.cpp` to map caster classes to `Role::Caster`.
+
+Validation:
+
+- Build.
+- Run `-aiparty=healer,wizard -aipartytestenemy`.
+- Confirm wizard casts spells (`castSpell` logs), healer stays back after healing.
+- Run `-aiparty=healer,warrior` and confirm healer does not charge enemies while no one is wounded.
+
+### M9 - Map-Aware Navigation (Walls, Doors, Traps)
+
+Problem:
+
+`generatePath(GENERATE_PATH_ALLY_FOLLOW)` respects walls but the AI has no awareness of:
+- closed/locked doors (treated as obstacles — AI never tries to open them);
+- bear traps and spike traps on the floor;
+- destructible geometry vs. permanent walls.
+
+The minimap in the bottom-right corner builds a tile-level visited map. AI companions should use an equivalent awareness model so movement choices are coherent.
+
+Implementation:
+
+- **Door awareness**: before pathing, scan tiles along the A* route for closed-door entities (`actDoor`). If a closed but unlocked door blocks the path, walk up to it and interact (same `selectedEntity + inrange` mechanism used by autoplay). If locked, seek an alternate route.
+- **Trap awareness**: maintain a per-level set of known trap tile positions (populated when the AI steps near them or they become visible). Bias path cost upward for known trap tiles so the path planner avoids them.
+- **Tile cost layer**: expose a lightweight `int aiTileCost[mapWidth * mapHeight]` array, updated each tick for doors and known traps, passed as a hint to `generatePath` if the function supports custom cost hints, otherwise used as a post-path filter to choose alternate routes.
+- Keep this compatible with both `AIPartyController` (companions) and `AutoplayController` (player 0 autoplay).
+
+Validation:
+
+- Build.
+- Run a dungeon level that has locked doors and bear traps.
+- Confirm companions path around known traps rather than through them.
+- Confirm companions open closed unlocked doors rather than getting blocked.
+
+### M10 - Urgency Mode (Player Death → Companions Find the Exit)
+
+Problem:
+
+When player 0 dies (`stats[0]->HP <= 0`), AI companions currently do nothing useful. The player is stuck until the level ends or they quit. Companions should autonomously find and trigger the exit (trapdoor / ladder) so the player respawns on the next level.
+
+Implementation:
+
+- **Death detection**: in `updatePlayerController`, detect `stats[0]->HP <= 0` or `players[0]->entity == nullptr`. Switch all AI slots to a new `ControllerMode::Urgency`.
+- **Urgency behavior priority**:
+  1. If enemies are attacking the AI, fight back briefly (don't sprint to exit while being hit);
+  2. Otherwise, clear path and search the map for the nearest exit entity (`actLadder` with `trapdoor` behavior);
+  3. Path and move toward the exit;
+  4. Interact with the exit the same way autoplay does (`selectedEntity[slot] = exitEntity; inrange[slot] = true`), triggering `loadnextlevel = true`.
+- **Exit search**: iterate `map.entities` looking for entities with `behavior == &actLadder`. If the level has a trapdoor (requires long right-click hold), use the `interactHoldEnd` mechanism already implemented in `AutoplayController`.
+- **Return to normal**: once the level changes (`onLevelChange()`), exit urgency mode and resume normal follow/combat.
+- **HUD hint**: `messagePlayer(0, ...)` when urgency mode starts: `"[AIParty] Your party is heading for the exit..."`.
+
+Validation:
+
+- Build.
+- Run a dungeon level. Kill player 0 via console or dev flag. Confirm `[AIParty] Urgency mode: ...` log, companions move toward exit, `loadnextlevel` triggers, player respawns on next level.
+- Confirm urgency mode ends cleanly on level load.
+
 ## Commit and Push Policy
 
 After each milestone or stable sub-milestone:
@@ -239,4 +314,17 @@ Suggested commit prefixes:
 
 ## Immediate Next Task
 
-Implement M7: native ranged/spell integration.
+Current validated state (2026-06-10):
+
+- Build Release passes.
+- Smoke test passes: `-quickstart=healer -aiparty=healer,wizard -aipartytestenemy -windowed -size=1280x720`, 40 seconds, no crash.
+- Confirmed log markers: wizard caster casts spell 4; healer heals player/AI and returns to follow; no healer attack log during the smoke window.
+- M8 is partially implemented: caster role and passive healer are in place. Rogue/light-fighter behavior is still pending.
+- M9 is partially implemented: nearby unlocked door opening, nearby loot pickup, simple auto-equip, and defensive potion usage are in place. Trap avoidance and a real tile-cost layer remain pending.
+- M10 is partially implemented: companions enter urgency mode when player 0 is dead, seek `actLadder`/`actLadderUp`, and reset state on level change. Needs a dedicated death/exit smoke test.
+
+M7 implemented (native ranged attack, null entity pointer fix). Next up:
+
+- **M8** — Coherent role behaviors: add `Role::Caster`, healer stays passive, rogue light-fighter.
+- **M9** — Map-aware navigation: door opening, trap avoidance, tile cost layer.
+- **M10** — Urgency mode: companions find and trigger exit when player 0 is dead.

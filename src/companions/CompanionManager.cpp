@@ -158,6 +158,8 @@ const char* roleToString(Role role)
 			return "ranged";
 		case Role::Healer:
 			return "healer";
+		case Role::Caster:
+			return "caster";
 		case Role::Buffer:
 			return "buffer";
 		default:

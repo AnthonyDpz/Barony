@@ -53,6 +53,7 @@
 #include "ui/MainMenu.hpp"
 #include "ui/LoadingScreen.hpp"
 #include "companions/AIPartyManager.hpp"
+#include "companions/AIPartyController.hpp"
 #include "companions/AutoplayController.hpp"
 
 #include "UnicodeDecoder.h"
@@ -135,14 +136,15 @@ namespace
 			case CLASS_MONK:
 			case CLASS_PUNISHER:
 				return Companions::Role::Fighter;
+			case CLASS_HUNTER:
+			case CLASS_MACHINIST:
+				return Companions::Role::Ranged;
 			case CLASS_WIZARD:
 			case CLASS_ARCANIST:
 			case CLASS_CONJURER:
 			case CLASS_MESMER:
 			case CLASS_SHAMAN:
-			case CLASS_HUNTER:
-			case CLASS_MACHINIST:
-				return Companions::Role::Ranged;
+				return Companions::Role::Caster;
 			default:
 				return Companions::Role::Follow;
 		}
@@ -1983,6 +1985,7 @@ void gameLogic(void)
 				    // when this flag is set, it's time to load the next level.
 					loadnextlevel = false;
 					loadedNextLevel = true;
+					Companions::AIParty::onLevelChange();
 					Autoplay::onLevelChange();
 
 					int totalFloorGold = 0;

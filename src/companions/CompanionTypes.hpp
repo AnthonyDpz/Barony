@@ -14,6 +14,7 @@ enum class Role
 	Fighter,
 	Ranged,
 	Healer,
+	Caster, // wizard / arcanist / conjurer / mesmer / shaman - offensive spells
 	Buffer
 };
 

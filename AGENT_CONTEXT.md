@@ -1,5 +1,12 @@
 # AGENT_CONTEXT
 
+## Note recente - fix suivi IA compagnons
+
+- `getFormationTile` utilisait la distance follower→tuile comme score (l'IA restait sur place). Fix : score par distance tuile→position ideale de formation.
+- `kFollowStartDistance` 36→20, `kPathRefreshTicks` 1s→0.5s, `kFollowAcceleration` 0.075→0.085, `kSearchRadius` 2→3.
+- Ajout : quand `targetTileChanged` mais distance < kFollowStartDistance, on met a jour `state.targetTileX/Y` directement au lieu d'ignorer le changement.
+- Build + test requis.
+
 ## Note recente - M7 ranged natif
 
 - **Crash root cause trouve** : `players[PLAYER_NUM]->entity = my` n'est assigne que dans le bloc `isLocalPlayer()` (actplayer.cpp ~9627). Pour les slots IA (`isSimulatedPlayerSlot`), ce pointeur restait null. `Entity::attack()` le dereference immediatement → access violation.
@@ -117,7 +124,22 @@
 - Appuyer a nouveau sur **F9** pour desactiver.
 - Tester aussi avec `-quickstart=warrior -aiparty=healer,fighter` pour verifier que autoplay (bot joueur 0) coexiste avec les IA compagnons.
 
+## Plan de developpement (milestones)
+
+- **M8** – Comportements de role coherents : ajout `Role::Caster` pour mages (castSpell), healer reste passif en formation sauf urgence, rogue → light-fighter.
+- **M9** – Navigation carte-aware : l'IA ouvre les portes fermees non verrouillees sur son chemin, evite les tuiles pieges connues (bear trap, spike trap), layer de cout de tuile transmis au pathfinder.
+- **M10** – Urgency mode : quand `stats[0]->HP <= 0`, toutes les IA switchent en `ControllerMode::Urgency`, clearent leur path, cherchent l'entite sortie (`actLadder`/trapdoor), s'y rendent et l'activent (`selectedEntity+inrange`) pour que le joueur respawn au niveau suivant. Message joueur : `[AIParty] Your party is heading for the exit...`. Retour au mode normal sur `onLevelChange()`.
+
 ## Reste a faire
+
+### Etat courant (2026-06-10)
+
+- Build Release OK.
+- Smoke test OK : `-quickstart=healer -aiparty=healer,wizard -aipartytestenemy -windowed -size=1280x720`, 40 s, sans crash.
+- M8 partiel implemente : `Role::Caster` pour wizard/arcanist/conjurer/mesmer/shaman, cast via `castSpell()`, healer passif hors portee melee apres les soins.
+- M9 partiel implemente : ouverture de portes non verrouillees proches, pickup de loot proche, auto-equip simple, potions defensives.
+- M10 partiel implemente : mode urgency sur mort joueur 0, recherche `actLadder`/`actLadderUp`, pathing vers sortie, reset via `Companions::AIParty::onLevelChange()`.
+- Validations restantes : test interactif de M10, trap avoidance/tile-cost reel, mode rogue/light-fighter.
 
 - **M7 en attente de build/test Windows** : `cmake --build C:\GitHub\Barony\build --config Release --target barony -- /m:2`, puis `-aiparty=healer,hunter -aipartytestenemy`, confirmer logs `AI player slot 2 ranged fires` et fleches visibles, aucun crash.
 - **Push git depuis Windows** : `git -C C:\GitHub\Barony push origin dev_feature_multi` (le commit M7 est en attente — index.lock detenu par Windows, faire le commit+push ensemble depuis le terminal Windows).

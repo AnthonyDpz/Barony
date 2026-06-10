@@ -6,5 +6,6 @@ namespace Companions::AIParty
 {
 
 bool updatePlayerController(Entity& playerEntity);
+void onLevelChange();
 
 }

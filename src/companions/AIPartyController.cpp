@@ -11,7 +11,10 @@
 #include "../paths.hpp"
 #include "../player.hpp"
 #include "../items.hpp"
+#include "../magic/magic.hpp"
 #include "../stat.hpp"
+
+#include "../engine/audio/sound.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -23,15 +26,15 @@ namespace Companions::AIParty
 
 namespace
 {
-	constexpr real_t kFormationStopDistance = 18.0;
-	constexpr real_t kFollowStartDistance = 36.0;
-	constexpr real_t kFarFollowDistance = 144.0;
+	constexpr real_t kFormationStopDistance = 16.0;
+	constexpr real_t kFollowStartDistance   = 20.0; // was 36 - start pathing sooner
+	constexpr real_t kFarFollowDistance     = 144.0;
 	constexpr real_t kTeleportCatchupDistance = 640.0;
 	constexpr real_t kPathNodeReachedDistance = 4.0;
-	constexpr real_t kFollowAcceleration = 0.075;
-	constexpr real_t kFollowMaxSpeed = 0.55;
-	constexpr int kPathRefreshTicks = TICKS_PER_SECOND;
-	constexpr int kPathFailBackoffTicks = TICKS_PER_SECOND / 2;
+	constexpr real_t kFollowAcceleration    = 0.085; // slightly snappier
+	constexpr real_t kFollowMaxSpeed        = 0.60;
+	constexpr int kPathRefreshTicks         = TICKS_PER_SECOND / 2; // was 1 s -> 0.5 s
+	constexpr int kPathFailBackoffTicks     = TICKS_PER_SECOND / 4;
 	constexpr int kHealCooldownTicks = 6 * TICKS_PER_SECOND;
 	constexpr int kHealMpCost = 4;
 	constexpr int kHealAmount = 8;
@@ -50,6 +53,14 @@ namespace
 	constexpr real_t kRangedPreferredMinRange = 72.0;
 	constexpr int kRangedAttackCooldownTicks = TICKS_PER_SECOND;
 	constexpr Sint32 kRangedPrototypeDamage = 4;
+	// Caster (mage/shaman/etc.) constants
+	constexpr real_t kCasterAssistSearchRange = 256.0;
+	constexpr real_t kCasterAssistGiveUpRange = 384.0;
+	constexpr real_t kCasterAttackRange = 192.0;   // spells have long range
+	constexpr real_t kCasterPreferredMinRange = 80.0;
+	constexpr int kCasterAttackCooldownTicks = TICKS_PER_SECOND * 3 / 2; // 1.5 s - spells are slow
+	// Healer only engages melee if enemy is very close.
+	constexpr real_t kHealerMeleeEngageRange = 48.0;
 	constexpr int kDevTestEnemyCountDefault = 1;
 	constexpr int kDevTestEnemyCountWithFighter = 3;
 	constexpr real_t kDevTestEnemyRadius = 56.0;
@@ -61,7 +72,8 @@ namespace
 	{
 		Follow,
 		Assist,
-		Heal
+		Heal,
+		Urgency  // player 0 dead - find and trigger the exit
 	};
 
 	struct ControllerState
@@ -76,15 +88,19 @@ namespace
 		Uint32 nextSupportTick = 0;
 		Uint32 nextTargetScanTick = 0;
 		Uint32 nextAttackTick = 0;
+		Uint32 nextItemScanTick = 0;    // rate-limit ground item scan
+		Uint32 nextItemConsumeTick = 0; // rate-limit inventory potion use
 		real_t lastX = 0.0;
 		real_t lastY = 0.0;
 		ControllerMode mode = ControllerMode::Follow;
 		int pathFailCount = 0;
 		int movementDebugSamples = 0;
 		bool formationHoldLogged = false;
+		Uint32 urgencyExitUid = 0; // uid of the exit entity we're heading to in urgency mode
 	};
 
 	ControllerState controllerStates[MAXPLAYERS] = {};
+	bool urgencyAnnounced = false; // printed message to player 0 once per urgency episode
 
 	const char* modeToString(ControllerMode mode)
 	{
@@ -96,6 +112,8 @@ namespace
 				return "assist";
 			case ControllerMode::Heal:
 				return "heal";
+			case ControllerMode::Urgency:
+				return "urgency";
 			default:
 				return "unknown";
 		}
@@ -182,39 +200,33 @@ namespace
 		const int baseTileX = static_cast<int>(floor(baseX / 16.0));
 		const int baseTileY = static_cast<int>(floor(baseY / 16.0));
 
-		constexpr int kSearchRadius = 2;
-		int bestScore = 0;
+		// Search for the nearest walkable tile to the ideal formation position.
+		// Score by distance to (baseTileX, baseTileY) so we pick the tile closest
+		// to where the leader wants us, not where we already happen to be.
+		constexpr int kSearchRadius = 3;
+		int bestScore = INT_MAX;
 		bool found = false;
-		for ( int radius = 0; radius <= kSearchRadius; ++radius )
+		for ( int dy = -kSearchRadius; dy <= kSearchRadius; ++dy )
 		{
-			for ( int y = baseTileY - radius; y <= baseTileY + radius; ++y )
+			for ( int dx = -kSearchRadius; dx <= kSearchRadius; ++dx )
 			{
-				for ( int x = baseTileX - radius; x <= baseTileX + radius; ++x )
+				const int x = baseTileX + dx;
+				const int y = baseTileY + dy;
+				if ( !isTileWalkable(follower, x, y) )
 				{
-					if ( std::max(abs(x - baseTileX), abs(y - baseTileY)) != radius )
-					{
-						continue;
-					}
-					if ( !isTileWalkable(follower, x, y) )
-					{
-						continue;
-					}
-					const int score = static_cast<int>(pow(follower.x / 16.0 - x, 2) + pow(follower.y / 16.0 - y, 2));
-					if ( !found || score < bestScore )
-					{
-						outTileX = x;
-						outTileY = y;
-						bestScore = score;
-						found = true;
-					}
+					continue;
+				}
+				const int score = dx * dx + dy * dy; // distance from ideal position
+				if ( score < bestScore )
+				{
+					outTileX = x;
+					outTileY = y;
+					bestScore = score;
+					found = true;
 				}
 			}
-			if ( found )
-			{
-				return true;
-			}
 		}
-		return false;
+		return found;
 	}
 
 	bool requestPathToFormation(Entity& follower, ControllerState& state, int tileX, int tileY)
@@ -269,9 +281,10 @@ namespace
 
 		const real_t yaw = atan2(dy, dx);
 		follower.yaw = yaw;
-		follower.vel_x += cos(yaw) * kFollowAcceleration;
-		follower.vel_y += sin(yaw) * kFollowAcceleration;
-		capVelocity(follower, kFollowMaxSpeed);
+		// Direct assignment instead of accumulation: applyControlledMovement zeroes
+		// vel after clipMove each tick, so the ramp never builds. Assign full speed directly.
+		follower.vel_x = cos(yaw) * kFollowMaxSpeed;
+		follower.vel_y = sin(yaw) * kFollowMaxSpeed;
 		return true;
 	}
 
@@ -279,19 +292,17 @@ namespace
 	{
 		const real_t yaw = atan2(targetY - follower.y, targetX - follower.x);
 		follower.yaw = yaw;
-		const real_t maxSpeed = distance >= kFarFollowDistance ? kFollowMaxSpeed : kFollowMaxSpeed * 0.72;
-		follower.vel_x += cos(yaw) * kFollowAcceleration;
-		follower.vel_y += sin(yaw) * kFollowAcceleration;
-		capVelocity(follower, maxSpeed);
+		const real_t speed = distance >= kFarFollowDistance ? kFollowMaxSpeed : kFollowMaxSpeed * 0.72;
+		follower.vel_x = cos(yaw) * speed;
+		follower.vel_y = sin(yaw) * speed;
 	}
 
 	void moveDirectlyAwayFrom(Entity& follower, real_t avoidX, real_t avoidY)
 	{
 		const real_t yaw = atan2(follower.y - avoidY, follower.x - avoidX);
 		follower.yaw = yaw + PI;
-		follower.vel_x += cos(yaw) * kFollowAcceleration;
-		follower.vel_y += sin(yaw) * kFollowAcceleration;
-		capVelocity(follower, kFollowMaxSpeed * 0.72);
+		follower.vel_x = cos(yaw) * kFollowMaxSpeed * 0.72;
+		follower.vel_y = sin(yaw) * kFollowMaxSpeed * 0.72;
 	}
 
 	real_t applyControlledMovement(Entity& follower)
@@ -300,7 +311,13 @@ namespace
 		{
 			return 0.0;
 		}
-		return clipMove(&follower.x, &follower.y, follower.vel_x, follower.vel_y, &follower);
+		// Apply movement via clipMove, then zero velocity so actPlayer's own
+		// handlePlayerMovement + clipMove (which run unconditionally after our
+		// controller returns) don't double-apply the same displacement.
+		const real_t dist = clipMove(&follower.x, &follower.y, follower.vel_x, follower.vel_y, &follower);
+		follower.vel_x = 0.0;
+		follower.vel_y = 0.0;
+		return dist;
 	}
 
 	void logMovementSample(int playerSlot, Entity& follower, Entity& leader, ControllerState& state, real_t movedDistance)
@@ -485,6 +502,21 @@ namespace
 		return true;
 	}
 
+	// Returns true if there is an unobstructed line of sight from `from` to `to`.
+	bool hasLineOfSight(Entity& from, Entity& to)
+	{
+		const real_t dx = to.x - from.x;
+		const real_t dy = to.y - from.y;
+		const real_t dist = sqrt(dx * dx + dy * dy);
+		if ( dist < 1.0 )
+		{
+			return true;
+		}
+		const real_t angle = atan2(dy, dx);
+		lineTraceTarget(&from, from.x, from.y, angle, dist + 16.0, 0, false, &to);
+		return hit.entity == &to;
+	}
+
 	bool isAssistTargetValid(Entity& aiEntity, Entity& leader, Entity* target, real_t giveUpRange)
 	{
 		if ( !target || target == &aiEntity || target == &leader )
@@ -504,7 +536,14 @@ namespace
 		{
 			return false;
 		}
-		return entityDistance(leader, *target) <= giveUpRange || entityDistance(aiEntity, *target) <= giveUpRange;
+		const real_t distFromAI     = entityDistance(aiEntity, *target);
+		const real_t distFromLeader = entityDistance(leader, *target);
+		if ( distFromAI > giveUpRange && distFromLeader > giveUpRange )
+		{
+			return false;
+		}
+		// Require line of sight so AI doesn't attack through walls.
+		return hasLineOfSight(aiEntity, *target) || hasLineOfSight(leader, *target);
 	}
 
 	Entity* findAssistTarget(Entity& aiEntity, Entity& leader, ControllerState& state, real_t searchRange, real_t giveUpRange, bool preferLeaderThreats)
@@ -524,7 +563,7 @@ namespace
 
 		Entity* bestTarget = nullptr;
 		real_t bestScore = 0.0;
-		for ( node_t* node = map.creatures->first; node != nullptr; node = node->next )
+		for ( node_t* node = map.creatures ? map.creatures->first : nullptr; node != nullptr; node = node->next )
 		{
 			Entity* candidate = static_cast<Entity*>(node->element);
 			if ( !isAssistTargetValid(aiEntity, leader, candidate, searchRange) )
@@ -585,15 +624,359 @@ namespace
 		return true;
 	}
 
+	// Returns the best offensive spell the caster has MP for, or nullptr.
+	// Priority: fireball > lightning > cold > magic missile > forcebolt.
+	spell_t* chooseCasterSpell(int playerSlot)
+	{
+		if ( !stats[playerSlot] || !players[playerSlot] )
+		{
+			return nullptr;
+		}
+		static const int kSpellPriority[] = {
+			SPELL_FIREBALL, SPELL_LIGHTNING, SPELL_COLD,
+			SPELL_MAGICMISSILE, SPELL_FORCEBOLT
+		};
+		// Spells known by this player slot live in players[slot]->magic.spellList.
+		list_t& spellList = players[playerSlot]->magic.spellList;
+		for ( int spellID : kSpellPriority )
+		{
+			spell_t* sp = getSpellFromID(spellID);
+			if ( !sp )
+			{
+				continue;
+			}
+			// Check caster knows it.
+			bool known = false;
+			for ( node_t* node = spellList.first; node; node = node->next )
+			{
+				auto* entry = static_cast<spell_t*>(node->element);
+				if ( entry && entry->ID == spellID )
+				{
+					known = true;
+					break;
+				}
+			}
+			if ( !known )
+			{
+				continue;
+			}
+			const int cost = getCostOfSpell(sp, players[playerSlot]->entity);
+			if ( cost > 0 && stats[playerSlot]->MP >= cost )
+			{
+				return sp;
+			}
+		}
+		return nullptr; // out of MP or no known offensive spell
+	}
+
+	// Caster role: keep distance, cast spells at target.
+	// Returns true if the caster took over (caller should skip melee logic).
+	bool tryCasterAttack(int playerSlot, Entity& aiEntity, Entity& target, real_t targetDistance, ControllerState& state)
+	{
+		if ( targetDistance < kCasterPreferredMinRange )
+		{
+			moveDirectlyAwayFrom(aiEntity, target.x, target.y);
+		}
+		else if ( targetDistance > kCasterAttackRange )
+		{
+			moveDirectlyToward(aiEntity, target.x, target.y, targetDistance);
+			return true;
+		}
+		else
+		{
+			dampVelocity(aiEntity);
+		}
+
+		if ( ticks < state.nextAttackTick || aiEntity.skill[9] != 0 )
+		{
+			return true; // in cooldown or mid-animation, but still controlling movement
+		}
+
+		// Re-sync before castSpell, which internally may access players[slot]->entity.
+		if ( players[playerSlot] )
+		{
+			players[playerSlot]->entity = &aiEntity;
+		}
+
+		spell_t* sp = chooseCasterSpell(playerSlot);
+		if ( sp )
+		{
+			aiEntity.yaw = atan2(target.y - aiEntity.y, target.x - aiEntity.x);
+			castSpell(aiEntity.getUID(), sp, false /*not staff*/, false /*not trap*/);
+			target.monsterAcquireAttackTarget(aiEntity, MONSTER_STATE_PATH, true);
+			state.nextAttackTick = ticks + kCasterAttackCooldownTicks;
+			printlog("[AIParty] AI player slot %d caster casts spell %d at target uid=%u dist=%.1f.",
+				playerSlot, sp->ID, target.getUID(), targetDistance);
+		}
+		else
+		{
+			// Out of MP - fall back to prototype hit so caster isn't useless.
+			state.nextAttackTick = ticks + kCasterAttackCooldownTicks;
+			applyRangedPrototypeHit(playerSlot, aiEntity, target, targetDistance);
+		}
+		return true;
+	}
+
+	// -------------------------------------------------------------------------
+	// Door navigation: open unlocked closed doors within 1 tile so the AI
+	// doesn't get stuck behind them during path-following.
+	// -------------------------------------------------------------------------
+	void tryOpenNearbyDoors(Entity& aiEntity)
+	{
+		// Use a tight 1.5-tile radius - only open doors the AI is actually walking into.
+		constexpr real_t kDoorRadius = 24.0;
+
+		auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(&aiEntity, 1);
+		for ( auto& lst : entLists )
+		{
+			for ( node_t* node = lst->first; node; node = node->next )
+			{
+				Entity* door = static_cast<Entity*>(node->element);
+				if ( !door || door->behavior != &actDoor )
+				{
+					continue;
+				}
+				if ( door->doorStatus != 0 || door->doorLocked )
+				{
+					continue; // already open or locked - leave it alone
+				}
+				if ( entityDistance(aiEntity, *door) > kDoorRadius )
+				{
+					continue;
+				}
+
+				// Open in the correct direction based on door orientation (doorDir)
+				// and the AI's relative position - same logic as the player-use code.
+				if ( !door->doorDir )
+				{
+					door->doorStatus = 1 + (aiEntity.x > door->x);
+				}
+				else
+				{
+					door->doorStatus = 1 + (aiEntity.y < door->y);
+				}
+				playSoundEntity(door, 21, 64);
+				printlog("[AIParty] AI entity uid=%u opened a door.", aiEntity.getUID());
+				return; // one door per call
+			}
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// Loot pickup: collect nearby actItem entities and add them to inventory.
+	// Equips the item if the matching slot is currently empty.
+	// -------------------------------------------------------------------------
+	void tryPickupNearbyItems(int playerSlot, Entity& aiEntity, ControllerState& state)
+	{
+		if ( ticks < state.nextItemScanTick )
+		{
+			return;
+		}
+		state.nextItemScanTick = ticks + TICKS_PER_SECOND; // scan once per second
+
+		Stat* myStats = stats[playerSlot];
+		if ( !myStats )
+		{
+			return;
+		}
+
+		constexpr real_t kPickupRadius = 32.0; // ~2 tiles
+
+		auto entLists = TileEntityList.getEntitiesWithinRadiusAroundEntity(&aiEntity, 2);
+		for ( auto& lst : entLists )
+		{
+			for ( node_t* node = lst->first; node; node = node->next )
+			{
+				Entity* itemEntity = static_cast<Entity*>(node->element);
+				if ( !itemEntity || itemEntity->behavior != &actItem )
+				{
+					continue;
+				}
+				// Let item settle before pickup (avoids grabbing drops that just spawned)
+				if ( itemEntity->ticks < TICKS_PER_SECOND )
+				{
+					continue;
+				}
+				if ( entityDistance(aiEntity, *itemEntity) > kPickupRadius )
+				{
+					continue;
+				}
+
+				Item* item = newItemFromEntity(itemEntity);
+				if ( !item )
+				{
+					continue;
+				}
+
+				// itemPickup always creates a new inventory copy - we own `item` and must free it.
+				Item* inventoryItem = itemPickup(playerSlot, item);
+				free(item);
+
+				if ( inventoryItem )
+				{
+					printlog("[AIParty] AI player slot %d picked up '%s'.",
+						playerSlot, inventoryItem->getName());
+
+					// Announce to player 0.
+					if ( stats[playerSlot] )
+					{
+						messagePlayer(0, MESSAGE_INTERACTION,
+							"[AIParty] %s picks up %s.",
+							stats[playerSlot]->name,
+							inventoryItem->getName());
+					}
+
+					// Auto-equip: equip if slot empty, or if new item is better.
+					if ( inventoryItem->status != BROKEN && inventoryItem->beatitude >= 0 )
+					{
+						Item** slot = itemSlot(myStats, inventoryItem);
+						if ( slot )
+						{
+							bool doEquip = (*slot == nullptr);
+							if ( !doEquip && *slot != nullptr )
+							{
+								const Category cat = itemCategory(inventoryItem);
+								if ( cat == WEAPON )
+								{
+									doEquip = inventoryItem->weaponGetAttack(myStats)
+									        > (*slot)->weaponGetAttack(myStats);
+								}
+								else if ( cat == ARMOR )
+								{
+									doEquip = inventoryItem->armorGetAC(myStats)
+									        > (*slot)->armorGetAC(myStats);
+								}
+							}
+							if ( doEquip )
+							{
+								equipItem(inventoryItem, slot, playerSlot, false);
+								printlog("[AIParty] AI player slot %d auto-equipped '%s'.",
+									playerSlot, inventoryItem->getName());
+							}
+						}
+					}
+
+					// Remove item entity from world.
+					itemEntity->removeLightField();
+					list_RemoveNode(itemEntity->mynode);
+
+					// Process one item per scan tick to avoid iterator invalidation.
+					return;
+				}
+			}
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// Inventory consumption: use healing/restore potions when stat thresholds
+	// are met. Only uses identified, non-cursed potions.
+	// -------------------------------------------------------------------------
+	void tryConsumeInventoryItems(int playerSlot, Entity& aiEntity, ControllerState& state)
+	{
+		if ( ticks < state.nextItemConsumeTick )
+		{
+			return;
+		}
+
+		Stat* myStats = stats[playerSlot];
+		if ( !myStats )
+		{
+			return;
+		}
+
+		const int hpPct = myStats->MAXHP > 0 ? 100 * myStats->HP / myStats->MAXHP : 100;
+		const int mpPct = myStats->MAXMP > 0 ? 100 * myStats->MP / myStats->MAXMP : 100;
+
+		const bool needsHeal   = hpPct < 50;
+		const bool needsMana   = mpPct < 30;
+		const bool needsCure   = myStats->getEffectActive(EFF_POISONED) > 0
+		                      || myStats->getEffectActive(EFF_BLEEDING) > 0;
+
+		if ( !needsHeal && !needsMana && !needsCure )
+		{
+			return;
+		}
+
+		Item* toUse = nullptr;
+		for ( node_t* node = myStats->inventory.first; node; node = node->next )
+		{
+			Item* item = static_cast<Item*>(node->element);
+			if ( !item || !item->identified || item->beatitude < 0 )
+			{
+				continue;
+			}
+			if ( itemIsEquipped(item, playerSlot) )
+			{
+				continue;
+			}
+
+			bool matches = false;
+			if ( needsHeal && (item->type == POTION_HEALING || item->type == POTION_EXTRAHEALING) )
+			{
+				matches = true;
+			}
+			else if ( needsMana && item->type == POTION_RESTOREMAGIC )
+			{
+				matches = true;
+			}
+			else if ( needsCure && item->type == POTION_CUREAILMENT )
+			{
+				matches = true;
+			}
+
+			if ( matches )
+			{
+				toUse = item;
+				break;
+			}
+		}
+
+		if ( toUse )
+		{
+			printlog("[AIParty] AI player slot %d uses '%s' (hp=%d%% mp=%d%%).",
+				playerSlot, toUse->getName(), hpPct, mpPct);
+			useItem(toUse, playerSlot, &aiEntity);
+			// cooldown: don't chug a potion every tick
+			state.nextItemConsumeTick = ticks + 2 * TICKS_PER_SECOND;
+		}
+	}
+
 	bool updateAssistCombat(int playerSlot, Entity& aiEntity, Entity& leader, ControllerState& state)
 	{
 		const MemberDefinition* member = getMemberForPlayerSlot(playerSlot);
-		const bool isFighter = member && member->character.role == Role::Fighter;
-		const bool isRanged = member && member->character.role == Role::Ranged;
-		const real_t searchRange = isFighter ? kFighterAssistSearchRange : (isRanged ? kRangedAssistSearchRange : kAssistSearchRange);
-		const real_t giveUpRange = isFighter ? kFighterAssistGiveUpRange : (isRanged ? kRangedAssistGiveUpRange : kAssistGiveUpRange);
-		const real_t attackRange = isFighter ? kFighterAttackRange : (isRanged ? kRangedAttackRange : kMeleeAttackRange);
-		const int attackCooldown = isFighter ? kFighterAttackCooldownTicks : (isRanged ? kRangedAttackCooldownTicks : kAttackCooldownTicks);
+		const Role role = member ? member->character.role : Role::Follow;
+		const bool isFighter = role == Role::Fighter;
+		const bool isRanged  = role == Role::Ranged;
+		const bool isCaster  = role == Role::Caster;
+		const bool isHealer  = role == Role::Healer;
+
+		// Healer: only enters combat if an enemy is immediately adjacent.
+		// Otherwise stays in formation and lets fighters/ranged handle combat.
+		const real_t healerEngageRange = kHealerMeleeEngageRange;
+
+		const real_t searchRange =
+			isFighter ? kFighterAssistSearchRange :
+			isRanged  ? kRangedAssistSearchRange  :
+			isCaster  ? kCasterAssistSearchRange  :
+			isHealer  ? healerEngageRange          :
+			            kAssistSearchRange;
+		const real_t giveUpRange =
+			isFighter ? kFighterAssistGiveUpRange :
+			isRanged  ? kRangedAssistGiveUpRange  :
+			isCaster  ? kCasterAssistGiveUpRange  :
+			isHealer  ? healerEngageRange * 1.5f  :
+			            kAssistGiveUpRange;
+		const real_t attackRange =
+			isFighter ? kFighterAttackRange :
+			isRanged  ? kRangedAttackRange  :
+			isCaster  ? kCasterAttackRange  :
+			            kMeleeAttackRange;
+		const int attackCooldown =
+			isFighter ? kFighterAttackCooldownTicks :
+			isRanged  ? kRangedAttackCooldownTicks  :
+			isCaster  ? kCasterAttackCooldownTicks  :
+			            kAttackCooldownTicks;
+
 		Entity* target = findAssistTarget(aiEntity, leader, state, searchRange, giveUpRange, isFighter);
 		if ( !target )
 		{
@@ -608,6 +991,20 @@ namespace
 		aiEntity.monsterTarget = target->getUID();
 		aiEntity.monsterTargetX = target->x;
 		aiEntity.monsterTargetY = target->y;
+
+		if ( isHealer && targetDistance > kMeleeAttackRange )
+		{
+			state.targetUid = 0;
+			aiEntity.monsterTarget = 0;
+			setMode(playerSlot, state, ControllerMode::Follow);
+			return false;
+		}
+
+		// Caster: delegate entirely to tryCasterAttack.
+		if ( isCaster )
+		{
+			return tryCasterAttack(playerSlot, aiEntity, *target, targetDistance, state);
+		}
 
 		if ( isRanged && targetDistance < kRangedPreferredMinRange )
 		{
@@ -627,16 +1024,21 @@ namespace
 			const int attackPose = 1 + (playerSlot % 3);
 			const int charge = Stat::getMaxAttackCharge(stats[playerSlot]);
 
+			// Re-sync entity pointer immediately before attack() -- attack() dereferences
+			// players[slot]->entity internally and it can be null for AI slots.
+			if ( players[playerSlot] )
+			{
+				players[playerSlot]->entity = &aiEntity;
+			}
+
 			if ( isRanged )
 			{
 				// Use native ranged attack (bow/arrow) if the slot has a ranged weapon.
-				// players[playerSlot]->entity is kept in sync with the AI entity at the
-				// top of actPlayer(), which allows Entity::attack() to dereference it safely.
 				const bool hasRangedWeapon = stats[playerSlot]->weapon
 					&& isRangedWeapon(*stats[playerSlot]->weapon);
 				if ( hasRangedWeapon )
 				{
-					aiEntity.attack(attackPose, charge, nullptr); // nullptr = no melee target; bow fires in yaw direction
+					aiEntity.attack(attackPose, charge, nullptr);
 					target->monsterAcquireAttackTarget(aiEntity, MONSTER_STATE_PATH, true);
 					state.nextAttackTick = ticks + attackCooldown;
 					printlog("[AIParty] AI player slot %d ranged fires at target uid=%u dist=%.1f.",
@@ -644,7 +1046,6 @@ namespace
 				}
 				else
 				{
-					// Fallback: no bow equipped — use prototype direct damage.
 					state.nextAttackTick = ticks + attackCooldown;
 					applyRangedPrototypeHit(playerSlot, aiEntity, *target, targetDistance);
 				}
@@ -695,6 +1096,128 @@ namespace
 		printlog("[AIParty] Dev test enemy wave spawned %d/%d enemy(s).",
 			spawned,
 			enemyCount);
+	}
+
+	// Urgency mode: player 0 is dead -- find and trigger the exit so they can respawn.
+	// Returns true if urgency is active for this slot (caller should skip normal logic).
+	bool updateUrgencyMode(int playerSlot, Entity& aiEntity, ControllerState& state)
+	{
+		// Check whether urgency should be active.
+		if ( !stats[0] || stats[0]->HP > 0 )
+		{
+			// Player 0 alive -- exit urgency if we were in it.
+			if ( state.mode == ControllerMode::Urgency )
+			{
+				setMode(playerSlot, state, ControllerMode::Follow);
+				state.urgencyExitUid = 0;
+			}
+			return false;
+		}
+
+		setMode(playerSlot, state, ControllerMode::Urgency);
+
+		// Announce once per urgency episode (from any slot).
+		if ( !urgencyAnnounced )
+		{
+			messagePlayer(0, MESSAGE_STATUS, "[AIParty] Your companions are heading for the exit...");
+			urgencyAnnounced = true;
+		}
+
+		// Find exit entity if we don't have one cached.
+		if ( !uidToEntity(state.urgencyExitUid) )
+		{
+			state.urgencyExitUid = 0;
+			for ( node_t* node = map.entities->first; node; node = node->next )
+			{
+				Entity* e = static_cast<Entity*>(node->element);
+				if ( !e )
+				{
+					continue;
+				}
+				if ( e->behavior == &actLadder || e->behavior == &actLadderUp )
+				{
+					state.urgencyExitUid = e->getUID();
+					printlog("[AIParty] Urgency: slot %d targeting exit uid=%u.", playerSlot, state.urgencyExitUid);
+					break;
+				}
+			}
+			if ( !state.urgencyExitUid )
+			{
+				// No exit found -- stay in formation and wait.
+				return true;
+			}
+		}
+
+		Entity* exitEntity = uidToEntity(state.urgencyExitUid);
+		if ( !exitEntity )
+		{
+			state.urgencyExitUid = 0;
+			return true;
+		}
+
+		const real_t dx = exitEntity->x - aiEntity.x;
+		const real_t dy = exitEntity->y - aiEntity.y;
+		const real_t dist = sqrt(dx * dx + dy * dy);
+
+		// When close enough, count how many AI slots have reached the exit.
+		// Once all active AI slots are on it, trigger loadnextlevel directly.
+		constexpr real_t kExitTriggerRange = 24.0;
+		if ( dist <= kExitTriggerRange )
+		{
+			dampVelocity(aiEntity);
+			// Check if every active AI slot is also at the exit.
+			bool allArrived = true;
+			for ( int s = kFirstPlayerSlot; s < MAXPLAYERS; ++s )
+			{
+				if ( !isAIPlayerSlot(s) || !players[s] || !players[s]->entity )
+				{
+					continue;
+				}
+				if ( stats[s] && stats[s]->HP <= 0 )
+				{
+					continue; // dead AI slot -- doesn't count
+				}
+				const real_t sdx = exitEntity->x - players[s]->entity->x;
+				const real_t sdy = exitEntity->y - players[s]->entity->y;
+				if ( sqrt(sdx * sdx + sdy * sdy) > kExitTriggerRange )
+				{
+					allArrived = false;
+					break;
+				}
+			}
+			if ( allArrived )
+			{
+				printlog("[AIParty] All AI slots reached exit uid=%u -- triggering next level.", state.urgencyExitUid);
+				loadnextlevel = true;
+			}
+			return true;
+		}
+
+		// Path toward the exit.
+		const int exitTileX = static_cast<int>(floor(exitEntity->x / 16.0));
+		const int exitTileY = static_cast<int>(floor(exitEntity->y / 16.0));
+		const bool needPath = !aiEntity.path || !aiEntity.path->first
+			|| ticks >= state.nextPathTick;
+		if ( needPath )
+		{
+			clearPath(aiEntity);
+			aiEntity.path = generatePath(
+				static_cast<int>(floor(aiEntity.x / 16.0)),
+				static_cast<int>(floor(aiEntity.y / 16.0)),
+				exitTileX,
+				exitTileY,
+				&aiEntity,
+				nullptr,
+				GENERATE_PATH_ALLY_FOLLOW);
+			state.nextPathTick = ticks + kPathRefreshTicks;
+		}
+
+		if ( !followCurrentPath(aiEntity) )
+		{
+			moveDirectlyToward(aiEntity, exitEntity->x, exitEntity->y, dist);
+		}
+		applyControlledMovement(aiEntity);
+		return true;
 	}
 
 	void applyDevTestDamage(Entity& leader)
@@ -773,8 +1296,22 @@ bool updatePlayerController(Entity& playerEntity)
 		return true;
 	}
 
+	// AI party members don't eat or drink, so prevent them from starving.
+	// Pin HUNGER to max each tick so handleEffects never applies starvation damage.
+	if ( stats[playerSlot] )
+	{
+		stats[playerSlot]->HUNGER = 1500;
+	}
+
 	Entity& leader = *players[0]->entity;
 	ControllerState& state = controllerStates[playerSlot];
+
+	// Loot pickup and potion consumption run unconditionally each tick (rate-limited internally).
+	tryPickupNearbyItems(playerSlot, playerEntity, state);
+	tryConsumeInventoryItems(playerSlot, playerEntity, state);
+	// Open unlocked doors in the way -- called every tick, cheap scan.
+	tryOpenNearbyDoors(playerEntity);
+
 	if ( playerSlot == kFirstPlayerSlot )
 	{
 		spawnDevTestEnemyNearLeader(leader);
@@ -809,6 +1346,11 @@ bool updatePlayerController(Entity& playerEntity)
 		clearPath(playerEntity);
 		printlog("[AIParty] Warped AI player slot %d back near player 0 after falling %.1f units behind.",
 			playerSlot, leaderDistance);
+		return true;
+	}
+
+	if ( updateUrgencyMode(playerSlot, playerEntity, state) )
+	{
 		return true;
 	}
 
@@ -848,16 +1390,22 @@ bool updatePlayerController(Entity& playerEntity)
 		return true;
 	}
 
+	const bool targetTileChanged = targetTileX != state.targetTileX || targetTileY != state.targetTileY;
 	const bool shouldRefreshPath =
 		!playerEntity.path
 		|| !playerEntity.path->first
-		|| targetTileX != state.targetTileX
-		|| targetTileY != state.targetTileY
+		|| targetTileChanged
 		|| ticks >= state.nextPathTick;
 
 	if ( targetDistance >= kFollowStartDistance && shouldRefreshPath )
 	{
 		requestPathToFormation(playerEntity, state, targetTileX, targetTileY);
+	}
+	else if ( targetTileChanged )
+	{
+		// Target tile changed but we're close enough to walk directly -- skip path gen.
+		state.targetTileX = targetTileX;
+		state.targetTileY = targetTileY;
 	}
 
 	if ( followCurrentPath(playerEntity) )
@@ -877,6 +1425,21 @@ bool updatePlayerController(Entity& playerEntity)
 		state.nextDebugTick = ticks + 5 * TICKS_PER_SECOND;
 	}
 	return true;
+}
+
+void onLevelChange()
+{
+	for ( int i = 0; i < MAXPLAYERS; ++i )
+	{
+		controllerStates[i] = ControllerState();
+	}
+	urgencyAnnounced = false;
+	devTestEnemySpawned = false;
+	devTestLeaderDamaged = false;
+	for ( int i = 0; i < MAXPLAYERS; ++i )
+	{
+		controllerAnnounced[i] = false;
+	}
 }
 
 }
